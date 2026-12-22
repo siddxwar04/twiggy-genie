@@ -28,7 +28,9 @@ Decisions that shaped the code in this repository, with the reason for each. Onl
 | Decision | Why |
 |---|---|
 | `POST /api/eval/token` never rejects a JSON object | A harness that cannot get a token fails every later step. Unusual input is normalised instead of refused. |
-| Unrecognised values take the stricter reading | The least restrictive diet (`nonveg`) is given only for an exact spelling; anything qualified or negated ("veg, no eggs", "no non-veg") is read as `veg`. Every word of an allergen list must be filler, a tracked allergen, or it is kept as "unknown" and reported as a warning. Known limit: a misspelled key (`dite`) cannot be recognised, so that field is treated as absent. |
+| Unrecognised values take the stricter reading | The least restrictive diet (`nonveg`) is given only for an exact spelling; anything qualified or negated ("veg, no eggs", "no non-veg") is read as `veg`. Every word of an allergen list must be filler, a tracked allergen, or it is kept as "unknown" and reported on every result. When a field is sent twice the stricter statement wins. `vegan` is not a tracked diet: it is read as `veg` and dishes listing dairy or egg are excluded. |
+| Key names are matched loosely | `Diet`, `allergies`, `max_budget`, a one-letter slip such as `dite`, and a profile nested inside the body are all understood. A key that still cannot be placed is ignored. Known limit: a field under an unrelated name (`{"vegetarian": true}`) is not read, so the diet stays unrestricted. |
+| What was assumed is shown, not hidden | The token response is exactly `{"token": "..."}` and has no room for remarks. So when a profile was partly guessed, a budget could not be read, or a diet or allergen field never arrived next to keys that were ignored, every tool result carries a `PROFILE_ADJUSTED` warning listing what was assumed, beside the `profile` actually in force. |
 | The body is parsed regardless of `Content-Type`; form-encoded bodies are accepted | Test scripts often send JSON with a wrong or missing content type. |
 
 ## MCP server
