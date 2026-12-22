@@ -38,7 +38,15 @@ try {
     console.error(error.message);
     for (const problem of error.problems) console.error(`  - ${problem}`);
   } else {
-    console.error(`seed failed: ${error instanceof Error ? error.message : String(error)}`);
+    // A database error's message can quote the rows being written, and those hold untrusted
+    // text from the dataset. Print what kind of failure it was, not its contents.
+    const code =
+      (error as { code?: unknown; cause?: { code?: unknown } })?.cause?.code ??
+      (error as { code?: unknown })?.code;
+    const kind = error instanceof Error ? error.name : 'Error';
+    console.error(
+      `seed failed: ${kind}${typeof code === 'string' ? ` (${code})` : ''}. Nothing was written.`,
+    );
   }
   process.exitCode = 1;
 } finally {

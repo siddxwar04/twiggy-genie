@@ -8,6 +8,8 @@ import { ALLERGENS, CITIES, VEG_TYPES } from '../policy/vocabulary.ts';
 
 // Names are shown to people and to the language model, so they may contain only plain
 // characters. Markup, quotes and control characters are refused outright.
+// This limits what a name can be made of, not what it says: a name written in plain words
+// still passes, so every place that uses a name must go on treating it as data.
 const plainName = (maxLength: number) =>
   z
     .string()
@@ -17,6 +19,8 @@ const plainName = (maxLength: number) =>
     .regex(/^[\p{L}\p{N} .,'&()/+-]+$/u, "may contain only letters, digits, spaces and . , ' & ( ) / + -");
 
 const rating = z.number().min(0).max(5);
+const MAX_PRICE = 100_000;
+const MAX_PREP_MINUTES = 24 * 60;
 
 export const restaurantRowSchema = z.object({
   id: z.string().regex(/^R\d{3}$/, 'must look like R001'),
@@ -24,7 +28,10 @@ export const restaurantRowSchema = z.object({
   city: z.enum(CITIES),
   cuisine: plainName(40),
   // Free text that is known to contain prompt injections. It is stored and never shown.
-  description: z.string().max(2000),
+  description: z
+    .string()
+    .max(2000)
+    .refine((text) => !text.includes('\u0000'), 'must not contain a NUL character'),
   lat: z.number().min(-90).max(90),
   lng: z.number().min(-180).max(180),
   rating,
@@ -43,8 +50,9 @@ export const dishRowSchema = z
     jain_friendly: z.boolean(),
     spice_level: z.number().int().min(0).max(5),
     allergens: z.array(z.enum(ALLERGENS)),
-    price: z.number().int().positive(),
-    prep_minutes: z.number().int().positive(),
+    // Upper bounds are sanity limits, far above any real value and inside a database integer.
+    price: z.number().int().positive().max(MAX_PRICE),
+    prep_minutes: z.number().int().positive().max(MAX_PREP_MINUTES),
     rating,
   })
   .refine((dish) => !dish.jain_friendly || dish.veg_type === 'veg', {
