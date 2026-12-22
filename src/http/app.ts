@@ -45,13 +45,15 @@ export function createApp(deps: AppDeps): { app: Express; close(): Promise<void>
   const requestLog: RequestHandler = (req, res, next) => {
     const requestId = randomUUID();
     const started = performance.now();
+    // Read now: once a mounted router has taken the request, `req.path` no longer has the prefix.
+    const path = req.path;
     res.setHeader('x-request-id', requestId);
     requestContext.run({ requestId }, () => {
       res.on('finish', () => {
         logger.info(
           {
             method: req.method,
-            path: req.path,
+            path,
             status: res.statusCode,
             ms: Math.round(performance.now() - started),
           },
