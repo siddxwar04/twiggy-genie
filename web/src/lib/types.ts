@@ -1,0 +1,177 @@
+// The shapes the server sends. The app only renders these; it never works out a price,
+// a total, whether a dish is allowed, or the status of an order.
+
+export type Diet = 'veg' | 'jain' | 'eggetarian' | 'nonveg';
+export type VegType = 'veg' | 'egg' | 'nonveg';
+export type OrderStatus =
+  'PLACED' | 'ACCEPTED' | 'PREPARING' | 'OUT_FOR_DELIVERY' | 'DELIVERED' | 'CANCELLED';
+
+export interface Profile {
+  email: string;
+  address: string | null;
+  city: string | null;
+  diet: Diet;
+  allergens: string[];
+  budget: number | null;
+}
+
+export interface CartItem {
+  dish_id: string;
+  name: string;
+  unit_price: number;
+  quantity: number;
+  line_total: number;
+}
+
+export interface Warning {
+  code: string;
+  message: string;
+}
+
+export interface Cart {
+  restaurant: { id: string; name: string; city: string; is_open: boolean } | null;
+  items: CartItem[];
+  total: number;
+  cart_version: number;
+  /** Rules added for this order on top of the profile. They can only make it stricter. */
+  constraints: { diet: Diet | null; exclude_allergens: string[]; max_total: number | null };
+  within_profile_budget: boolean;
+  within_stated_limit: boolean;
+  warnings: Warning[];
+}
+
+/** Why the server will not let a dish be ordered. */
+export interface BlockedReason {
+  code: string;
+  allergens?: string[];
+}
+
+export interface Dish {
+  id: string;
+  name: string;
+  price: number;
+  veg_type: VegType;
+  jain_friendly?: boolean;
+  spice_level: number;
+  listed_allergens: string[];
+  rating?: number;
+  eta_minutes: number;
+  orderable?: boolean;
+  blocked_reasons?: BlockedReason[];
+}
+
+export interface RestaurantResult {
+  id: string;
+  name: string;
+  city: string;
+  cuisine: string;
+  rating: number;
+  price_band: number;
+  is_open: boolean;
+  matching_dish_count?: number;
+  matching_dishes?: Dish[];
+}
+
+export interface Menu {
+  restaurant: RestaurantResult & { accepting_orders: boolean };
+  dishes: Dish[];
+  dish_count: number;
+  orderable_count: number;
+}
+
+export interface Checks {
+  diet: Diet;
+  diet_ok: boolean;
+  avoided_allergens: string[];
+  no_listed_allergen_conflict: boolean;
+  restaurant_open: boolean;
+  stated_limit: number | null;
+  within_stated_limit: boolean;
+  profile_budget: number | null;
+  within_profile_budget: boolean;
+}
+
+/** A reviewed order waiting for the person's decision. It is valid for one cart version only. */
+export interface Review {
+  confirmation_id: string;
+  expires_at: string;
+  cart_version: number;
+  restaurant: { id: string; name: string } | null;
+  items: CartItem[];
+  total: number;
+  eta_minutes: number;
+  checks: Checks;
+  requires_second_confirmation: boolean;
+  second_confirmation_reasons: string[];
+}
+
+export interface Order {
+  order_id: string;
+  status: OrderStatus;
+  total: number;
+  restaurant: { id: string; name: string | null };
+  items?: CartItem[];
+  placed_at?: string;
+  estimated_delivery_at?: string;
+  eta_minutes?: number;
+  timeline?: { status: OrderStatus; at: string }[];
+  can_cancel?: boolean;
+  cancelled_at?: string;
+}
+
+/** One tool call the assistant made, as shown in the activity line. */
+export interface Step {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+  state: 'running' | 'ok' | 'refused';
+  code: string | null;
+  message: string | null;
+  ms: number | null;
+}
+
+export interface ResultBlock {
+  tool: string;
+  restaurants: RestaurantResult[];
+  menu: Menu | null;
+  totalCount: number | null;
+}
+
+export type ChatMessage =
+  | { id: string; role: 'user'; text: string }
+  | {
+      id: string;
+      role: 'genie';
+      text: string;
+      steps: Step[];
+      results: ResultBlock[];
+      /** The confirmation this reply prepared, if any. */
+      reviewId: string | null;
+      error: { code: string; message: string; retryable: boolean } | null;
+      state: 'working' | 'done' | 'stopped';
+      startedAt: number;
+    };
+
+/** The events of POST /api/chat, in the order the server sends them. */
+export type ChatEvent =
+  | { type: 'cart'; cart: Cart }
+  | { type: 'tool_start'; id: string; name: string; arguments: Record<string, unknown> }
+  | {
+      type: 'tool_end';
+      id: string;
+      name: string;
+      ok: boolean;
+      code: string | null;
+      message: string | null;
+      ms: number;
+    }
+  | { type: 'results'; tool: string; data: Record<string, unknown> }
+  | { type: 'text'; text: string }
+  | {
+      type: 'confirmation_required';
+      step: 1 | 2;
+      confirmation: Partial<Review> & { confirmation_id: string };
+    }
+  | { type: 'order'; order: Order }
+  | { type: 'error'; code: string; message: string; retryable: boolean }
+  | { type: 'done'; reason: string };

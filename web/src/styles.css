@@ -1,0 +1,264 @@
+@import "tailwindcss";
+
+/* The design tokens. The default palette is switched off, so only these colours exist. */
+@theme {
+  --color-*: initial;
+  --color-white: #ffffff;
+  --color-transparent: transparent;
+  --color-paper: #faf6ef;
+  --color-surface: #ffffff;
+  --color-sunken: #f1eadd;
+  --color-ink: #1c1a17;
+  --color-ink-2: #5a5348;
+  --color-ink-3: #6f675b;
+  --color-line: #e6dfd3;
+  --color-edge: #8a8172;
+  --color-genie: #2340b0;
+  --color-genie-strong: #1a2f87;
+  --color-genie-tint: #e9edfb;
+  --color-veg: #1b7f3b;
+  --color-nonveg: #8c3a14;
+  --color-egg: #a66a00;
+  --color-ok: #17693a;
+  --color-ok-bg: #e6f4ea;
+  --color-warn: #6b4a00;
+  --color-warn-bg: #fff4d6;
+  --color-warn-edge: #a87b00;
+  --color-danger: #b3261e;
+  --color-danger-strong: #8f1d17;
+  --color-danger-bg: #fdecea;
+  --color-scrim: rgb(28 26 23 / 0.45);
+
+  --font-display: "Fraunces Variable", Georgia, "Times New Roman", serif;
+  --font-sans:
+    "Inter Variable", system-ui, "Segoe UI", Roboto, "Noto Sans Devanagari", "Nirmala UI",
+    "Kohinoor Devanagari", sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
+
+  --text-display: 1.75rem;
+  --text-display--line-height: 2.125rem;
+  --text-title: 1.25rem;
+  --text-title--line-height: 1.625rem;
+  --text-dish: 1.0625rem;
+  --text-dish--line-height: 1.375rem;
+  --text-body: 1rem;
+  --text-body--line-height: 1.5rem;
+  --text-ui: 0.875rem;
+  --text-ui--line-height: 1.25rem;
+  --text-meta: 0.8125rem;
+  --text-meta--line-height: 1.125rem;
+  --text-small: 0.75rem;
+  --text-small--line-height: 1rem;
+
+  --shadow-overlay: 0 8px 30px rgb(28 26 23 / 0.12);
+
+  --animate-rise: rise 150ms cubic-bezier(0.2, 0, 0, 1);
+  --animate-stamp: stamp 180ms cubic-bezier(0.2, 0, 0, 1);
+  --animate-added: added 600ms ease-out;
+  --animate-sheet: sheet 200ms cubic-bezier(0.2, 0, 0, 1);
+  --animate-spin: spin 800ms linear infinite;
+
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+  }
+  @keyframes stamp {
+    from {
+      opacity: 0;
+      transform: rotate(-4deg) scale(1.06);
+    }
+  }
+  @keyframes added {
+    from {
+      background-color: var(--color-genie-tint);
+    }
+  }
+  @keyframes sheet {
+    from {
+      opacity: 0;
+      transform: translateY(16px);
+    }
+  }
+}
+
+@layer base {
+  :root {
+    color-scheme: light;
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    background: var(--color-paper);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: 1rem;
+    line-height: 1.5rem;
+    -webkit-font-smoothing: antialiased;
+    overscroll-behavior: none;
+  }
+  /* One focus ring for every control. */
+  :focus-visible {
+    outline: 2px solid var(--color-genie);
+    outline-offset: 2px;
+  }
+  button,
+  [role="button"],
+  summary {
+    cursor: pointer;
+  }
+  dialog {
+    color: inherit;
+  }
+  dialog::backdrop {
+    background: var(--color-scrim);
+  }
+}
+
+@layer components {
+  /* Buttons. One filled blue button per pane at most. */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 2.75rem;
+    padding: 0.5rem 1rem;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    font-size: var(--text-ui);
+    line-height: var(--text-ui--line-height);
+    font-weight: 500;
+    text-align: center;
+    transition: background-color 120ms;
+  }
+  .btn-primary {
+    background: var(--color-genie);
+    color: var(--color-white);
+  }
+  .btn-primary:hover {
+    background: var(--color-genie-strong);
+  }
+  .btn-secondary {
+    background: var(--color-surface);
+    border-color: var(--color-edge);
+    color: var(--color-ink);
+  }
+  .btn-secondary:hover {
+    background: var(--color-paper);
+  }
+  .btn-danger-outline {
+    background: var(--color-surface);
+    border-color: var(--color-danger);
+    color: var(--color-danger);
+  }
+  .btn-danger {
+    background: var(--color-danger);
+    color: var(--color-white);
+  }
+  .btn-danger:hover {
+    background: var(--color-danger-strong);
+  }
+  .btn-small {
+    min-height: 2.25rem;
+    padding: 0.25rem 0.75rem;
+  }
+  /* Unavailable, but still focusable and still readable. The reason is always written next to it. */
+  .btn[aria-disabled="true"] {
+    background: var(--color-sunken);
+    border-color: var(--color-edge);
+    color: var(--color-ink);
+    cursor: default;
+  }
+  .btn-quiet {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    min-height: 1.5rem;
+    color: var(--color-genie);
+    font-size: var(--text-ui);
+    line-height: var(--text-ui--line-height);
+    font-weight: 500;
+    border-radius: 4px;
+  }
+  .btn-quiet:hover {
+    text-decoration: underline;
+  }
+  @media (pointer: coarse) {
+    .btn-small {
+      min-height: 2.75rem;
+    }
+    .btn-quiet {
+      min-height: 2.75rem;
+    }
+  }
+
+  .eyebrow {
+    font-size: var(--text-small);
+    line-height: var(--text-small--line-height);
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .price {
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    min-height: 1.75rem;
+    padding: 0 0.625rem;
+    border-radius: 999px;
+    border: 1px solid var(--color-edge);
+    background: var(--color-surface);
+    font-size: var(--text-ui);
+    line-height: var(--text-ui--line-height);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  /* The dotted line between a label and its amount, as on a printed bill. */
+  .leader {
+    flex: 1 1 1rem;
+    min-width: 1rem;
+    align-self: flex-end;
+    margin-bottom: 0.3em;
+    border-bottom: 1px dotted var(--color-edge);
+  }
+  .field {
+    width: 100%;
+    min-height: 2.75rem;
+    padding: 0.5rem 0.75rem;
+    border-radius: 6px;
+    border: 1px solid var(--color-edge);
+    background: var(--color-surface);
+    font-size: 1rem;
+    line-height: 1.5rem;
+  }
+  .field[aria-invalid="true"] {
+    border-color: var(--color-danger);
+  }
+  .skeleton {
+    background: var(--color-sunken);
+    border-radius: 4px;
+  }
+}
+
+/* Outside the layers on purpose: a rule here beats every layered rule, so one block
+   switches all motion off for people who ask their device for less of it. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0s;
+    animation-iteration-count: 1;
+    transition-duration: 0s;
+    scroll-behavior: auto;
+  }
+}
