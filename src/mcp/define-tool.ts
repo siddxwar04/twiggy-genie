@@ -92,11 +92,27 @@ function advertisedSchema<Shape extends z.ZodRawShape>(spec: ToolSpec<Shape>) {
   );
 }
 
-/** Maps aliases to canonical names, drops nulls, and separates the arguments we do not know. */
+const MAX_IGNORED_ECHOED = 20;
+
+const isEmpty = (value: unknown) =>
+  value === undefined || value === null || value === '' || (Array.isArray(value) && value.length === 0);
+
+/** 500 and "500" are the same value; so are two equal lists. */
+const sameValue = (a: unknown, b: unknown) =>
+  JSON.stringify(a) === JSON.stringify(b) ||
+  (typeof a !== 'object' && typeof b !== 'object' && String(a).trim() === String(b).trim());
+
+/**
+ * Maps aliases to canonical names, drops nulls, and separates the arguments we do not know.
+ * When one argument arrives under two names with different values the call is refused
+ * (`conflict`): choosing one of them could silently drop "no peanuts" or the lower limit.
+ */
 function sortArguments<Shape extends z.ZodRawShape>(spec: ToolSpec<Shape>, raw: Record<string, unknown>) {
   const known: Record<string, unknown> = {};
   const ignored: string[] = [];
   const aliases: Record<string, string> = spec.aliases ?? {};
+  const cameAs: Record<string, string> = {};
+  let conflict: [string, string] | null = null;
 
   // Object.hasOwn, not `in`: an argument named "constructor" must not match something inherited.
   for (const [key, value] of Object.entries(raw)) {
@@ -109,10 +125,19 @@ function sortArguments<Shape extends z.ZodRawShape>(spec: ToolSpec<Shape>, raw: 
   for (const [alias, canonical] of Object.entries(aliases)) {
     const value = Object.hasOwn(raw, alias) ? raw[alias] : undefined;
     if (value === undefined || value === null) continue;
-    if (Object.hasOwn(known, canonical)) ignored.push(alias);
-    else known[canonical] = value;
+    if (!Object.hasOwn(known, canonical) || isEmpty(known[canonical])) {
+      if (Object.hasOwn(known, canonical)) ignored.push(cameAs[canonical] ?? canonical);
+      known[canonical] = value;
+      cameAs[canonical] = alias;
+    } else if (isEmpty(value) || sameValue(known[canonical], value)) {
+      ignored.push(alias);
+    } else {
+      conflict ??= [cameAs[canonical] ?? canonical, alias];
+    }
   }
-  return { known, ignored };
+  // The echo is a courtesy; a caller cannot make it large.
+  const echoed = ignored.slice(0, MAX_IGNORED_ECHOED).map((name) => name.slice(0, 60));
+  return { known, ignored: echoed, conflict };
 }
 
 function parseArguments<Shape extends z.ZodRawShape>(spec: ToolSpec<Shape>, known: Record<string, unknown>) {
@@ -165,7 +190,7 @@ export function defineTool<Shape extends z.ZodRawShape>(spec: ToolSpec<Shape>): 
         },
         async (rawArguments) => {
           const started = performance.now();
-          const { known, ignored } = sortArguments(spec, rawArguments);
+          const { known, ignored, conflict } = sortArguments(spec, rawArguments);
           const log = (outcome: string) =>
             context.logger.info(
               {
@@ -177,6 +202,16 @@ export function defineTool<Shape extends z.ZodRawShape>(spec: ToolSpec<Shape>): 
               'tool call',
             );
           try {
+            if (conflict) {
+              throw new AppError(
+                'VALIDATION_ERROR',
+                `${spec.name} received ${conflict[0]} and ${conflict[1]}, which mean the same argument, with different values.`,
+                {
+                  details: { arguments: conflict },
+                  nextStep: `Call ${spec.name} again with only one of them.`,
+                },
+              );
+            }
             const payload = await spec.run(parseArguments(spec, known), context);
             const body = successBody(context.user, payload);
             if (ignored.length > 0) body.ignored_arguments = ignored;

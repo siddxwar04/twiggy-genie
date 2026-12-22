@@ -138,10 +138,33 @@ describe.each<ProtocolEra>(['legacy', 'modern'])(
       expect(body.ignored_arguments).toEqual(['colour', 'constructor']);
     });
 
-    it('prefers the canonical name when an alias is sent as well', async () => {
-      const { body } = await call({ restaurant_id: 'R001', id: 'R999' });
+    it('refuses one argument sent under two names with different values', async () => {
+      const { isError, body } = await call({ restaurant_id: 'R001', id: 'R999' });
+      expect(isError).toBe(true);
+      expect(body.error).toMatchObject({
+        code: 'VALIDATION_ERROR',
+        details: { arguments: ['restaurant_id', 'id'] },
+      });
+    });
+
+    it('accepts one argument sent under two names with the same value', async () => {
+      const { body } = await call({ restaurant_id: 'R001', id: 'R001' });
       expect(body.received).toEqual({ restaurant_id: 'R001' });
       expect(body.ignored_arguments).toEqual(['id']);
+    });
+
+    it('uses the alias when the canonical name is sent empty', async () => {
+      const { body } = await call({ restaurant_id: '', id: 'R001' });
+      expect(body.received).toEqual({ restaurant_id: 'R001' });
+    });
+
+    it('echoes at most twenty unknown argument names, each cut to sixty characters', async () => {
+      const unknown = Object.fromEntries(
+        Array.from({ length: 50 }, (_, index) => [`${'x'.repeat(100)}${index}`, 1]),
+      );
+      const { body } = await call({ restaurant_id: 'R001', ...unknown });
+      expect(body.ignored_arguments).toHaveLength(20);
+      expect(body.ignored_arguments[0]).toHaveLength(60);
     });
 
     it('returns a business refusal with its code, next step and recovery fields at the top level', async () => {
