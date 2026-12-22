@@ -1,0 +1,79 @@
+# Twiggy Genie — allowlist .gitignore
+#
+# Everything at the repository root is ignored unless it is re-included below.
+# A new top-level file or folder is therefore private by default; to publish it,
+# add it to the allowlist on purpose.
+#
+# Reminder: .gitignore does not protect files that are already tracked.
+
+/*
+
+# ---- public allowlist ---------------------------------------------------------
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/LICENSE
+!/.env.example
+!/.nvmrc
+!/.editorconfig
+!/package.json
+!/package-lock.json
+!/tsconfig.json
+!/tsconfig.*.json
+!/biome.json
+!/vitest.config.ts
+!/vite.config.ts
+!/playwright.config.ts
+!/drizzle.config.ts
+!/components.json
+!/render.yaml
+!/.github/
+!/src/
+!/web/
+!/drizzle/
+!/tests/
+!/evals/
+!/scripts/
+!/docs/
+
+# ---- never public, wherever they appear -----------------------------------------
+# dependencies, builds, caches, logs
+node_modules/
+dist/
+build/
+coverage/
+.vite/
+.cache/
+*.tsbuildinfo
+*.log
+playwright-report/
+test-results/
+
+# secrets and local environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# data: official competition dataset, database files and dumps
+/data/
+*.zip
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+*.sql.gz
+pgdata/
+
+# private development resources (kept locally, never committed)
+/_private/
+/.claude/
+/CLAUDE.md
+/CLAUDE.local.md
+
+# editor and OS noise
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
