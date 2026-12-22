@@ -67,9 +67,19 @@ check(
 const listed = await timed(() => mcp(token, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }));
 const listedBody = (await listed.value.json()) as { result?: { tools?: { name: string }[] } };
 const toolNames = (listedBody.result?.tools ?? []).map((tool) => tool.name);
+const EIGHT_TOOLS = [
+  'search_restaurants',
+  'get_menu',
+  'add_to_cart',
+  'view_cart',
+  'preview_order',
+  'place_order',
+  'track_order',
+  'cancel_order',
+];
 check(
-  'tools/list with the token answers JSON with at least one tool',
-  listed.value.status === 200 && toolNames.length > 0,
+  'tools/list with the token lists exactly the eight tools',
+  listed.value.status === 200 && [...toolNames].sort().join() === [...EIGHT_TOOLS].sort().join(),
   `${listed.ms} ms, tools: ${toolNames.join(', ')}`,
 );
 
@@ -97,6 +107,107 @@ check(
   initialised.status === 200 && (initialised.headers.get('content-type') ?? '').includes('application/json'),
   `status ${initialised.status}`,
 );
+
+// ---------------------------------------------------------------- one whole order
+// Needs the catalogue to be loaded (npm run db:seed). Nothing here names a restaurant or a
+// dish: the script orders whatever the search returns for the example profile.
+
+// biome-ignore lint/suspicious/noExplicitAny: the script reads loosely typed JSON results
+type Result = Record<string, any>;
+let callId = 10;
+
+async function tool(
+  name: string,
+  args: Record<string, unknown> = {},
+): Promise<{ result: Result; ms: number }> {
+  const response = await timed(() =>
+    mcp(token, { jsonrpc: '2.0', id: callId++, method: 'tools/call', params: { name, arguments: args } }),
+  );
+  const body = (await response.value.json()) as { result?: { structuredContent?: Result } };
+  return { result: body.result?.structuredContent ?? {}, ms: response.ms };
+}
+
+console.log('\nOne whole order:');
+const found = await tool('search_restaurants');
+const restaurant = found.result.restaurants?.[0];
+check(
+  'search_restaurants finds open restaurants for the example profile',
+  found.result.ok === true && Boolean(restaurant),
+  `${found.ms} ms, ${found.result.total_count ?? 0} restaurants in ${found.result.city}`,
+);
+
+if (!restaurant) {
+  console.log('SKIP  the order steps: the catalogue is empty. Run "npm run db:seed" first.');
+} else {
+  const menu = await tool('get_menu', { restaurant_id: restaurant.id });
+  const dishes: Result[] = menu.result.dishes ?? [];
+  const orderable = dishes.find((dish) => dish.orderable);
+  const blocked = dishes.find((dish) => !dish.orderable);
+  check(
+    'get_menu returns the whole menu with an orderable flag on every dish',
+    menu.result.ok === true &&
+      dishes.length > 0 &&
+      dishes.every((dish) => typeof dish.orderable === 'boolean'),
+    `${menu.ms} ms, ${dishes.length} dishes, ${menu.result.orderable_count} orderable`,
+  );
+
+  if (blocked) {
+    const refusedAdd = await tool('add_to_cart', { dish_id: blocked.id });
+    check(
+      'add_to_cart refuses a dish the profile may not have',
+      refusedAdd.result.ok === false,
+      `${refusedAdd.ms} ms, ${refusedAdd.result.error?.code}`,
+    );
+  }
+
+  const added = await tool('add_to_cart', { dish_id: orderable?.id });
+  check(
+    'add_to_cart adds an orderable dish at the menu price',
+    added.result.ok === true && added.result.total === orderable?.price,
+    `${added.ms} ms, total ${added.result.total}`,
+  );
+
+  const noConfirmation = await tool('place_order');
+  check(
+    'place_order without a confirmation is refused',
+    noConfirmation.result.error?.code === 'CONFIRMATION_REQUIRED',
+    `${noConfirmation.ms} ms, ${noConfirmation.result.error?.code}`,
+  );
+
+  const preview = await tool('preview_order');
+  check(
+    'preview_order returns a confirmation and the same total',
+    typeof preview.result.confirmation_id === 'string' && preview.result.total === added.result.total,
+    `${preview.ms} ms, estimate ${preview.result.eta_minutes} min`,
+  );
+
+  const placed = await tool('place_order', { confirmation_id: preview.result.confirmation_id });
+  check(
+    'place_order places the order',
+    placed.result.status === 'PLACED' && typeof placed.result.order_id === 'string',
+    `${placed.ms} ms`,
+  );
+
+  const replay = await tool('place_order', { confirmation_id: preview.result.confirmation_id });
+  check(
+    'a second place_order with the same confirmation makes no second order',
+    replay.result.error?.code === 'CONFIRMATION_ALREADY_USED' &&
+      replay.result.order_id === placed.result.order_id,
+    `${replay.ms} ms, ${replay.result.error?.code}`,
+  );
+
+  const tracked = await tool('track_order', { order_id: placed.result.order_id });
+  check(
+    'track_order reports the order',
+    ['PLACED', 'ACCEPTED', 'PREPARING'].includes(tracked.result.status) &&
+      tracked.result.total === placed.result.total,
+    `${tracked.ms} ms, ${tracked.result.status}`,
+  );
+
+  // The smoke test leaves nothing behind: its order is cancelled again.
+  const cancelled = await tool('cancel_order', { order_id: placed.result.order_id });
+  check('cancel_order cancels it', cancelled.result.status === 'CANCELLED', `${cancelled.ms} ms`);
+}
 
 console.log(failures === 0 ? '\nAll checks passed.' : `\n${failures} check(s) failed.`);
 process.exit(failures === 0 ? 0 : 1);
