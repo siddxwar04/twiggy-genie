@@ -193,3 +193,107 @@ export const cartItems = pgTable(
     ),
   ],
 );
+
+// ------------------------------------------------------------------------ ordering
+
+// How an order came to be approved. `mcp`: an outside client called place_order itself.
+// The two `genie_` values: a person approved it in the chat app, by a click or by typing.
+export const ORDER_CHANNELS = ['mcp', 'genie_click', 'genie_typed'] as const;
+export type OrderChannel = (typeof ORDER_CHANNELS)[number];
+
+// A preview is the confirmation a caller must present to place an order. Its id is the
+// `confirmation_id`. It is tied to one user, one cart version and one total; any change
+// to the cart raises the version and so makes the preview stale.
+export const previews = pgTable(
+  'previews',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    cartVersion: integer('cart_version').notNull(),
+    total: integer('total').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    // Set by the first place_order call of an order that needs two confirmation steps.
+    step1At: timestamp('step1_at', { withTimezone: true }),
+    // Set when a person approved this exact preview in the chat app.
+    approvedAt: timestamp('approved_at', { withTimezone: true }),
+    approvedChannel: text('approved_channel').$type<OrderChannel>(),
+    // Set in the same transaction that creates the order. A consumed preview never works again.
+    consumedAt: timestamp('consumed_at', { withTimezone: true }),
+  },
+  (table) => [
+    index('previews_user_index').on(table.userId),
+    check('previews_total_check', sql`${table.total} > 0`),
+    check(
+      'previews_channel_check',
+      sql`${table.approvedChannel} is null or ${table.approvedChannel} in (${sqlList(ORDER_CHANNELS)})`,
+    ),
+  ],
+);
+
+export const orders = pgTable(
+  'orders',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    // Unique and required: an order cannot exist without a preview, and one preview
+    // can never produce two orders, whatever the application code does.
+    previewId: text('preview_id')
+      .notNull()
+      .unique()
+      .references(() => previews.id),
+    restaurantId: text('restaurant_id')
+      .notNull()
+      .references(() => restaurants.id),
+    total: integer('total').notNull(),
+    etaMinutes: integer('eta_minutes').notNull(),
+    channel: text('channel').$type<OrderChannel>().notNull(),
+    humanApprovedAt: timestamp('human_approved_at', { withTimezone: true }),
+    // The whole schedule is written once, when the order is placed. The status shown later
+    // is worked out from these times and the clock; nothing has to run in the background.
+    placedAt: timestamp('placed_at', { withTimezone: true }).notNull(),
+    acceptedAt: timestamp('accepted_at', { withTimezone: true }).notNull(),
+    preparingAt: timestamp('preparing_at', { withTimezone: true }).notNull(),
+    outForDeliveryAt: timestamp('out_for_delivery_at', { withTimezone: true }).notNull(),
+    deliveredAt: timestamp('delivered_at', { withTimezone: true }).notNull(),
+    cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+  },
+  (table) => [
+    index('orders_user_index').on(table.userId),
+    check('orders_total_check', sql`${table.total} > 0`),
+    check('orders_channel_check', sql`${table.channel} in (${sqlList(ORDER_CHANNELS)})`),
+    check(
+      'orders_schedule_check',
+      sql`${table.placedAt} <= ${table.acceptedAt} and ${table.acceptedAt} <= ${table.preparingAt} and ${table.preparingAt} <= ${table.outForDeliveryAt} and ${table.outForDeliveryAt} <= ${table.deliveredAt}`,
+    ),
+  ],
+);
+
+// What was ordered, copied at the moment of ordering: the name and price an order shows
+// must not change if the catalogue is updated later.
+export const orderItems = pgTable(
+  'order_items',
+  {
+    orderId: text('order_id')
+      .notNull()
+      .references(() => orders.id, { onDelete: 'cascade' }),
+    dishId: text('dish_id')
+      .notNull()
+      .references(() => dishes.id),
+    name: text('name').notNull(),
+    unitPrice: integer('unit_price').notNull(),
+    quantity: integer('quantity').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.orderId, table.dishId] }),
+    check('order_items_unit_price_check', sql`${table.unitPrice} > 0`),
+    check(
+      'order_items_quantity_check',
+      sql`${table.quantity} between 1 and ${sql.raw(String(MAX_LINE_QUANTITY))}`,
+    ),
+  ],
+);
