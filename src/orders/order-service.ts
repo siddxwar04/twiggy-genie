@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 
 import { and, desc, eq, gt, isNull } from 'drizzle-orm';
 
-import type { AuthUser } from '../auth/tokens.ts';
+import { type AuthUser, currentProfile } from '../auth/tokens.ts';
 import {
   type CartEntry,
   emptyCartAfterOrder,
@@ -130,12 +130,14 @@ async function checkCart(
  */
 export async function previewOrder(
   db: Db,
-  user: AuthUser,
+  caller: AuthUser,
   request: ConstraintRequest,
   settings: OrderSettings,
 ) {
   const outcome = await db.transaction(async (tx) => {
-    const cart = await lockCart(tx, user.id);
+    const cart = await lockCart(tx, caller.id);
+    // Read under the lock, so a profile change that finished a moment ago is not missed.
+    const user = await currentProfile(tx, caller);
     const stored = await storeRequestedConstraints(tx, cart, user, request);
     const version = stored.changed ? await finishChange(tx, cart, cart.restaurantId) : cart.version;
     if (stored.untracked) return { failure: stored.untracked, removed: stored.removed };
@@ -167,11 +169,18 @@ export async function previewOrder(
       expiresAt: new Date(now.getTime() + PREVIEW_LIFETIME_MS),
     };
     if (!reusable) await tx.insert(previews).values(preview);
-    return { failure: null, removed: stored.removed, preview, checked, constraints: stored.constraints };
+    return {
+      failure: null,
+      removed: stored.removed,
+      preview,
+      checked,
+      constraints: stored.constraints,
+      user,
+    };
   });
 
   if (outcome.failure) throw withRemovedItems(outcome.failure, outcome.removed);
-  const { preview, checked, constraints } = outcome;
+  const { preview, checked, constraints, user } = outcome;
   return {
     confirmation_id: preview.id,
     expires_at: preview.expiresAt.toISOString(),
@@ -279,9 +288,11 @@ export interface PlaceOrderInput {
  *
  * Steps 2–5 either all happen or none do.
  */
-export async function placeOrder(db: Db, user: AuthUser, input: PlaceOrderInput, settings: OrderSettings) {
+export async function placeOrder(db: Db, caller: AuthUser, input: PlaceOrderInput, settings: OrderSettings) {
   const outcome = await db.transaction(async (tx): Promise<AppError | OrderRow> => {
-    const cart = await lockCart(tx, user.id);
+    const cart = await lockCart(tx, caller.id);
+    // Read under the lock: the order is checked against the profile as it is now.
+    const user = await currentProfile(tx, caller);
     const now = settings.now();
 
     const confirmationId = input.confirmationId?.trim() ?? '';

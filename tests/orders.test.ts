@@ -4,7 +4,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { authenticate } from '../src/auth/tokens.ts';
 import { importDataset } from '../src/catalog/import.ts';
 import { carts, dishes, orders, previews, restaurants, users } from '../src/db/schema.ts';
-import { recordApproval } from '../src/orders/order-service.ts';
+import { placeOrder, previewOrder, recordApproval } from '../src/orders/order-service.ts';
+import { NO_CONSTRAINT_REQUEST } from '../src/policy/requested-constraints.ts';
 import { fixtureCopy } from './fixtures/catalogue.ts';
 import { callToolRaw, type Json, startTestApp, type TestApp } from './helpers/test-app.ts';
 
@@ -129,12 +130,13 @@ describe('preview_order', () => {
 
   it('invariant 11: refuses a total above the limit stated for the order', async () => {
     const user = await shopper();
-    await user.add('D9007', 2, { max_total: 400 });
-    const preview = await user.preview();
+    await user.add('D9007', 2);
+    const preview = await user.preview({ max_total: 400 });
     expect(preview.error).toMatchObject({
       code: 'OVER_BUDGET',
       details: { total: 440, max_total: 400, over_by: 40 },
     });
+    expect(preview).not.toHaveProperty('confirmation_id');
     await user.add('D9007', 1, { mode: 'set' });
     expect((await user.preview()).total).toBe(220);
   });
@@ -563,6 +565,27 @@ describe('invariant 14: cancel_order', () => {
     expect(results.filter((result) => result.isError).map((result) => result.error.code)).toEqual(
       Array(4).fill('INVALID_STATE'),
     );
+  });
+});
+
+describe('the profile is read under the cart lock', () => {
+  it('invariant 10: preview and place use the budget as it is stored now', async () => {
+    const settings = { now: () => clock, lifecycleSpeed: 1 };
+    const { user } = await readyToOrder();
+    // `user.user` was read before this change, as a request that started a moment earlier would have.
+    await app.database.db.update(users).set({ budget: 50 }).where(eq(users.id, user.user.id));
+
+    const preview = await previewOrder(app.database.db, user.user, NO_CONSTRAINT_REQUEST, settings);
+    expect(preview).toMatchObject({
+      requires_second_confirmation: true,
+      second_confirmation_reasons: ['OVER_PROFILE_BUDGET'],
+      checks: { profile_budget: 50, within_profile_budget: false },
+    });
+    const input = { confirmationId: preview.confirmation_id, secondConfirmation: true };
+    await expect(placeOrder(app.database.db, user.user, input, settings)).rejects.toMatchObject({
+      code: 'SECOND_CONFIRMATION_REQUIRED',
+    });
+    expect(await user.orderRows()).toEqual([]);
   });
 });
 

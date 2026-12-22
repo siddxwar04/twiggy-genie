@@ -3,8 +3,12 @@ import path from 'node:path';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { updateProfile } from '../src/auth/accounts.ts';
+import { authenticate } from '../src/auth/tokens.ts';
+import { addToCart } from '../src/cart/cart-service.ts';
 import { parseDataset } from '../src/catalog/dataset.ts';
 import { importDataset } from '../src/catalog/import.ts';
+import { NO_CONSTRAINT_REQUEST } from '../src/policy/requested-constraints.ts';
 import { dietAllows } from '../src/policy/rules.ts';
 import { DIETS } from '../src/policy/vocabulary.ts';
 import { FIXTURE, fixtureCopy } from './fixtures/catalogue.ts';
@@ -392,10 +396,132 @@ describe('budget signals on the cart', () => {
     expect(above.warnings.map((warning: Json) => warning.code)).toEqual(['ABOVE_2000']);
   });
 
-  it('shows when the total has passed the limit stated for the order', async () => {
+  it('invariant 11: refuses an add that would take the total above the stated limit, and keeps the cart', async () => {
     const user = await shopper();
-    const cart = await user.add({ dish_id: 'D9007', quantity: 2, max_total: 300 });
-    expect(cart).toMatchObject({ total: 440, within_stated_limit: false, constraints: { max_total: 300 } });
+    const cart = await user.add({ dish_id: 'D9007', max_total: 300 });
+    expect(cart).toMatchObject({ total: 220, within_stated_limit: true, constraints: { max_total: 300 } });
+
+    const refused = await user.add({ dish_id: 'D9007' });
+    expect(refused.error).toMatchObject({
+      code: 'OVER_BUDGET',
+      details: { dish_id: 'D9007', cart_total: 220, total_would_be: 440, max_total: 300, over_by: 140 },
+    });
+    expect(await user.view()).toMatchObject({ total: 220, cart_version: cart.cart_version });
+  });
+
+  it('invariant 11: refuses a single dish above the limit, as get_menu says, and still stores the limit', async () => {
+    const user = await shopper();
+    const refused = await user.add({ dish_id: 'D9007', quantity: 2, max_total: 300 });
+    expect(refused.error.code).toBe('OVER_BUDGET');
+    expect(await user.view()).toMatchObject({ items: [], constraints: { max_total: 300 } });
+  });
+
+  it('a limit lowered below the total is shown on the cart; taking dishes out stays possible', async () => {
+    const user = await shopper();
+    await user.add({ dish_id: 'D9007', quantity: 2 });
+    const lowered = await user.add({ dish_id: 'D9007', quantity: 2, mode: 'set', max_total: 300 });
+    expect(lowered).toMatchObject({
+      total: 440,
+      within_stated_limit: false,
+      constraints: { max_total: 300 },
+    });
+    expect((await user.add({ dish_id: 'D9007' })).error.code).toBe('OVER_BUDGET');
+    expect(await user.add({ dish_id: 'D9007', quantity: 1, mode: 'set' })).toMatchObject({
+      total: 220,
+      within_stated_limit: true,
+    });
+  });
+});
+
+describe('constraint arguments that cannot be read with certainty', () => {
+  it('uses the alias when the canonical name is sent empty: the allergen is not lost', async () => {
+    const user = await shopper();
+    const result = await user.add({ dish_id: 'D9003', exclude_allergens: [], allergens: ['peanut'] });
+    expect(result.error.code).toBe('ALLERGEN_VIOLATION');
+    expect(await user.view()).toMatchObject({ items: [], constraints: { exclude_allergens: ['peanut'] } });
+  });
+
+  it.each([
+    [{ max_total: 5000, budget: 100 }],
+    [{ allergens: 'dairy', exclude: 'peanut' }],
+    [{ exclude_allergens: ['dairy'], allergens: ['peanut'] }],
+  ])('refuses one constraint stated twice with different values: %j', async (constraints) => {
+    const user = await shopper();
+    const result = await user.add({ dish_id: 'D9003', ...constraints });
+    expect(result.error.code).toBe('VALIDATION_ERROR');
+    expect(await user.view()).toMatchObject({
+      items: [],
+      constraints: { diet: null, exclude_allergens: [], max_total: null },
+    });
+  });
+
+  it.each(['for 2 people under 600', '1e3', '2-3 hundred', '-500', -500, 0, 'under 400 rupees'])(
+    'refuses the limit %j instead of guessing a number',
+    async (maxTotal) => {
+      const user = await shopper();
+      const result = await user.add({ dish_id: 'D9001', max_total: maxTotal });
+      expect(result.error).toMatchObject({ code: 'VALIDATION_ERROR', details: { argument: 'max_total' } });
+      expect(await user.view()).toMatchObject({ items: [], constraints: { max_total: null } });
+    },
+  );
+
+  it.each([
+    [300, 300],
+    [300.9, 300],
+    ['300', 300],
+    ['₹300', 300],
+    ['Rs. 300', 300],
+    ['300 rupees', 300],
+    ['1,500', 1500],
+    ['1.5k', 1500],
+  ])('reads the limit %j as %i rupees', async (maxTotal, rupees) => {
+    const user = await shopper();
+    const cart = await user.add({ dish_id: 'D9001', max_total: maxTotal });
+    expect(cart.constraints.max_total).toBe(rupees);
+  });
+
+  it.each(['non-veg is fine', 'veg no sesame', 'keto', 'halal'])(
+    'refuses the diet %j instead of storing a guess that cannot be undone',
+    async (diet) => {
+      const user = await shopper();
+      await user.add({ dish_id: 'D9004' });
+      const result = await user.add({ dish_id: 'D9001', diet });
+      expect(result.error).toMatchObject({ code: 'VALIDATION_ERROR', details: { argument: 'diet' } });
+      expect(await user.view()).toMatchObject({ constraints: { diet: null } });
+      expect(lines(await user.view())).toEqual(['D9004×1']);
+    },
+  );
+
+  it.each(['veg', 'Vegetarian', 'jain', 'vegan', 'eggetarian', 'nonveg', 'non-vegetarian'])(
+    'still reads the diet %j',
+    async (diet) => {
+      const user = await shopper();
+      expect((await user.add({ dish_id: 'D9001', diet })).isError).toBe(false);
+    },
+  );
+
+  it('reads "all" in the list of allergens as every tracked allergen', async () => {
+    const user = await shopper();
+    const result = await user.add({ dish_id: 'D9003', exclude_allergens: ['all'] });
+    expect(result.error.code).toBe('ALLERGEN_VIOLATION');
+    expect((await user.view()).constraints.exclude_allergens).toHaveLength(7);
+  });
+});
+
+describe('the profile is read under the cart lock', () => {
+  it('invariant 2: an add checks the profile as it is stored now, not as it was when the token was read', async () => {
+    const token = await app.mintToken(NONVEG);
+    const before = await authenticate(app.database.db, token);
+    if (!before) throw new Error('token did not authenticate');
+    await updateProfile(app.database.db, before, { diet: 'veg', allergens: ['dairy'] });
+
+    const input = { quantity: 1, mode: 'add' as const, replaceCart: false };
+    await expect(
+      addToCart(app.database.db, before, { ...input, dishId: 'D9004' }, NO_CONSTRAINT_REQUEST),
+    ).rejects.toMatchObject({ code: 'DIET_VIOLATION' });
+    await expect(
+      addToCart(app.database.db, before, { ...input, dishId: 'D9002' }, NO_CONSTRAINT_REQUEST),
+    ).rejects.toMatchObject({ code: 'ALLERGEN_VIOLATION' });
   });
 });
 

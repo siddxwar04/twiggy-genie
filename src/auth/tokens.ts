@@ -59,6 +59,28 @@ export function parseBearer(header: string | null | undefined): string | null {
   return match?.[1] ?? null;
 }
 
+/**
+ * The caller's profile as it is stored right now. The cart and order transactions call
+ * this AFTER locking the cart row: a profile change takes the same lock, so what is read
+ * here cannot be older than the last profile change that finished.
+ */
+export async function currentProfile(db: Db, user: AuthUser): Promise<AuthUser> {
+  const [row] = await db
+    .select({
+      diet: users.diet,
+      allergens: users.allergens,
+      unknownAllergens: users.unknownAllergens,
+      profileNotes: users.profileNotes,
+      city: users.city,
+      budget: users.budget,
+    })
+    .from(users)
+    .where(eq(users.id, user.id))
+    .limit(1);
+  if (!row) throw new Error('the authenticated user has no row');
+  return { ...user, ...row };
+}
+
 /** Returns the caller for a valid, unexpired token, or null. One query, by primary key. */
 export async function authenticate(db: Db, token: string | null): Promise<AuthUser | null> {
   if (!token?.startsWith(TOKEN_PREFIX)) return null;

@@ -1,6 +1,6 @@
 import { and, asc, eq } from 'drizzle-orm';
 
-import type { AuthUser } from '../auth/tokens.ts';
+import { type AuthUser, currentProfile } from '../auth/tokens.ts';
 import type { Db } from '../db/client.ts';
 import { cartItems, carts, MAX_LINE_QUANTITY } from '../db/schema.ts';
 import { AppError } from '../errors.ts';
@@ -432,6 +432,30 @@ async function changeLine(
       nextStep: `Use a quantity that keeps this dish at ${MAX_LINE_QUANTITY} or fewer.`,
     });
   }
+  // A limit stated for the order holds in the cart too: nothing may be added past it.
+  // Lowering a quantity is always allowed, also in a cart that is already above the limit.
+  const totalBefore = totalOf(
+    current.map((line) => ({ unitPrice: line.dish.price, quantity: line.quantity })),
+  );
+  const totalAfter = totalBefore + (target - existing) * dish.price;
+  if (target > existing && !withinStatedLimit(totalAfter, constraints.maxTotal)) {
+    return new AppError(
+      'OVER_BUDGET',
+      'Adding this would take the cart above the limit stated for this order.',
+      {
+        details: {
+          dish_id: dish.id,
+          unit_price: dish.price,
+          cart_total: totalBefore,
+          total_would_be: totalAfter,
+          max_total: constraints.maxTotal,
+          over_by: totalAfter - (constraints.maxTotal ?? 0),
+        },
+        nextStep:
+          'Choose a lower-priced dish or a smaller quantity so that the total stays within the limit.',
+      },
+    );
+  }
   if (target === existing) return { changed: false, restaurantId: cart.restaurantId };
 
   if (input.replaceCart) await emptyCart();
@@ -470,8 +494,10 @@ export async function addToCart(
 ): Promise<CartView> {
   const outcome = await db.transaction(async (tx) => {
     const cart = await lockCart(tx, user.id);
-    const stored = await storeRequestedConstraints(tx, cart, user, request);
-    const result = stored.untracked ?? (await changeLine(tx, cart, user, stored.constraints, input));
+    // Read under the lock, so a profile change that finished a moment ago is not missed.
+    const profile = await currentProfile(tx, user);
+    const stored = await storeRequestedConstraints(tx, cart, profile, request);
+    const result = stored.untracked ?? (await changeLine(tx, cart, profile, stored.constraints, input));
 
     const failure = result instanceof AppError ? result : null;
     const change: LineChange =
