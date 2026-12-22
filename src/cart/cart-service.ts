@@ -276,6 +276,27 @@ export async function storeRequestedConstraints(
   return { constraints, changed: tightened.changed, removed, untracked };
 }
 
+/**
+ * Removes the cart's extra constraints. This is the one way to loosen a cart, and it is
+ * reached only from a route a person uses in the web app; no tool calls it. The version
+ * rises, so a confirmation issued under the stricter rules is stale.
+ */
+export async function clearConstraints(db: Db, user: AuthUser): Promise<CartView> {
+  await db.transaction(async (tx) => {
+    const cart = await lockCart(tx, user.id);
+    const extras = extrasOf(cart);
+    const nothingSet =
+      extras.stricterDiet === null && extras.extraAllergens.length === 0 && extras.statedMaxTotal === null;
+    if (nothingSet) return;
+    await tx
+      .update(carts)
+      .set({ stricterDiet: null, extraAllergens: [], statedMaxTotal: null })
+      .where(eq(carts.id, cart.id));
+    await finishChange(tx, cart, cart.restaurantId);
+  });
+  return viewCart(db, user);
+}
+
 /** After an order: no lines, no restaurant, no constraints, and a new version. */
 export async function emptyCartAfterOrder(tx: Db, cart: CartRow): Promise<void> {
   await tx.delete(cartItems).where(eq(cartItems.cartId, cart.id));

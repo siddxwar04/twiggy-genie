@@ -50,7 +50,7 @@ const profileSchema = z.object({
 const registerSchema = credentialsSchema.extend(profileSchema.partial().shape);
 const profileChangesSchema = profileSchema.partial();
 
-function parse<Output>(schema: z.ZodType<Output>, body: unknown): Output {
+export function parse<Output>(schema: z.ZodType<Output>, body: unknown): Output {
   const result = schema.safeParse(body ?? {});
   if (result.success) return result.data;
   throw new AppError('VALIDATION_ERROR', 'The request is not valid.', {

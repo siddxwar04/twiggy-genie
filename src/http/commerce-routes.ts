@@ -1,0 +1,61 @@
+import express, { type Response, Router } from 'express';
+import { z } from 'zod';
+
+import { addToCart, clearConstraints, viewCart } from '../cart/cart-service.ts';
+import type { Db } from '../db/client.ts';
+import { MAX_LINE_QUANTITY } from '../db/schema.ts';
+import { successBody } from '../envelope.ts';
+import { listOrders, trackOrder } from '../orders/order-service.ts';
+import type { OrderSettings } from '../policy/lifecycle.ts';
+import { NO_CONSTRAINT_REQUEST } from '../policy/requested-constraints.ts';
+import { currentUser, parse, requireUser } from './account-routes.ts';
+
+// REST routes the web app uses to show and adjust the cart and to show orders. They are
+// thin: each one calls the same service function as the MCP tool of the same purpose, so
+// a rule cannot differ between a tool call and a button. Nothing here places or cancels
+// an order.
+
+const cartItemSchema = z.object({
+  dish_id: z.string().max(20),
+  // 0 removes the dish. The service enforces the upper limit and every other rule.
+  quantity: z.number().int().min(0).max(MAX_LINE_QUANTITY),
+});
+
+export function commerceRoutes(db: Db, settings: OrderSettings): Router {
+  const router = Router();
+  const json = express.json({ limit: '4kb' });
+  const signedIn = requireUser(db);
+  // The same flat shape as a tool result: ok, the fields, warnings, profile.
+  const send = (res: Response, payload: object) => res.json(successBody(currentUser(res), payload));
+
+  router.get('/cart', signedIn, async (_req, res) => {
+    send(res, await viewCart(db, currentUser(res)));
+  });
+
+  // The + / − / remove buttons of the order ticket: set one line to an exact quantity.
+  router.post('/cart/items', signedIn, json, async (req, res) => {
+    const item = parse(cartItemSchema, req.body);
+    const change = {
+      dishId: item.dish_id,
+      quantity: item.quantity,
+      mode: 'set' as const,
+      replaceCart: false,
+    };
+    send(res, await addToCart(db, currentUser(res), change, NO_CONSTRAINT_REQUEST));
+  });
+
+  // The only way to loosen a cart's constraints. It is a route for a person; no tool does this.
+  router.delete('/cart/constraints', signedIn, async (_req, res) => {
+    send(res, await clearConstraints(db, currentUser(res)));
+  });
+
+  router.get('/orders', signedIn, async (_req, res) => {
+    send(res, await listOrders(db, currentUser(res), settings));
+  });
+
+  router.get('/orders/:id', signedIn, async (req, res) => {
+    send(res, await trackOrder(db, currentUser(res), String(req.params.id), settings));
+  });
+
+  return router;
+}

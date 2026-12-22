@@ -15,7 +15,7 @@ import {
   withRemovedItems,
 } from '../cart/cart-service.ts';
 import type { Db } from '../db/client.ts';
-import { type OrderChannel, orderItems, orders, previews } from '../db/schema.ts';
+import { type OrderChannel, orderItems, orders, previews, restaurants } from '../db/schema.ts';
 import { AppError } from '../errors.ts';
 import { newId } from '../ids.ts';
 import {
@@ -433,6 +433,35 @@ async function findOrder(db: Db, user: AuthUser, orderId: string, lock: boolean)
 
 export async function trackOrder(db: Db, user: AuthUser, orderId: string, settings: OrderSettings) {
   return orderView(db, await findOrder(db, user, orderId, false), settings.now());
+}
+
+const ORDERS_LISTED = 50;
+
+/** The caller's most recent orders, newest first, each with its status at this moment. */
+export async function listOrders(db: Db, user: AuthUser, settings: OrderSettings) {
+  const now = settings.now();
+  const rows = await db
+    .select({ order: orders, restaurantName: restaurants.name })
+    .from(orders)
+    .innerJoin(restaurants, eq(restaurants.id, orders.restaurantId))
+    .where(eq(orders.userId, user.id))
+    .orderBy(desc(orders.placedAt), desc(orders.id))
+    .limit(ORDERS_LISTED);
+  return {
+    orders: rows.map(({ order, restaurantName }) => {
+      const status = statusAt(order, order.cancelledAt, now);
+      return {
+        order_id: order.id,
+        status,
+        total: order.total,
+        currency: 'INR' as const,
+        restaurant: { id: order.restaurantId, name: restaurantName },
+        placed_at: order.placedAt.toISOString(),
+        estimated_delivery_at: order.deliveredAt.toISOString(),
+        can_cancel: canCancel(status),
+      };
+    }),
+  };
 }
 
 /**

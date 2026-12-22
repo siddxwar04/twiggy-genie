@@ -10,6 +10,7 @@ import { type Logger, requestContext } from '../logger.ts';
 import type { Tool } from '../mcp/define-tool.ts';
 import { createMcpEntry } from '../mcp/entry.ts';
 import { accountRoutes } from './account-routes.ts';
+import { commerceRoutes } from './commerce-routes.ts';
 import { parseLooseBody } from './loose-body.ts';
 
 export interface AppDeps {
@@ -28,13 +29,8 @@ const CORS_HEADERS =
 
 export function createApp(deps: AppDeps): { app: Express; close(): Promise<void> } {
   const { database, logger } = deps;
-  const mcp = createMcpEntry({
-    db: database.db,
-    logger,
-    tools: deps.tools,
-    lifecycleSpeed: deps.lifecycleSpeed ?? 1,
-    now: deps.now ?? (() => new Date()),
-  });
+  const settings = { lifecycleSpeed: deps.lifecycleSpeed ?? 1, now: deps.now ?? (() => new Date()) };
+  const mcp = createMcpEntry({ db: database.db, logger, tools: deps.tools, ...settings });
   const mcpNodeHandler = toNodeHandler(mcp, {
     onerror: (error) => logger.error({ err: error }, 'mcp adapter failed'),
   });
@@ -114,6 +110,7 @@ export function createApp(deps: AppDeps): { app: Express; close(): Promise<void>
   });
 
   app.use('/api', accountRoutes(database.db));
+  app.use('/api', commerceRoutes(database.db, settings));
 
   // The body is not parsed here: the MCP entry reads the raw request itself.
   app.all('/mcp', (req, res) => {
