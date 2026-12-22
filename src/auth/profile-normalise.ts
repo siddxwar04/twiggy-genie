@@ -1,3 +1,4 @@
+import { DIET_STRICTNESS } from '../policy/rules.ts';
 import { ALLERGENS, type Allergen, type City, type Diet } from '../policy/vocabulary.ts';
 
 // Turns whatever a caller sends as {diet, allergens, city, budget} into a profile the rest
@@ -353,9 +354,6 @@ function findProfile(value: unknown, depth = 0): PickedFields | null {
   return null;
 }
 
-// When a body states a diet twice, the stricter statement wins.
-const STRICTNESS: Record<Diet, number> = { nonveg: 0, eggetarian: 1, veg: 2, jain: 3 };
-
 function isStated(value: unknown): boolean {
   return value !== null && value !== undefined && value !== '';
 }
@@ -366,8 +364,9 @@ function normalise(input: Record<string, unknown>): NormalisedProfile {
 
   const dietReadings = picked.values.diet.map(normaliseDiet);
   let strictest = NOTHING_STATED;
+  // When a body states a diet twice, the stricter statement wins.
   for (const reading of dietReadings) {
-    if (STRICTNESS[reading.diet] > STRICTNESS[strictest.diet]) strictest = reading;
+    if (DIET_STRICTNESS[reading.diet] > DIET_STRICTNESS[strictest.diet]) strictest = reading;
     if (reading.note) notes.push(reading.note);
   }
 
