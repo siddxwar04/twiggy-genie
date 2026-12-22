@@ -7,14 +7,47 @@ A food-ordering backend with a remote MCP server and (later) a chat assistant, b
 ## What exists today
 
 - `POST /api/eval/token` — creates a fresh user from `{diet, allergens, city, budget}` and returns exactly `{"token": "..."}`. Unusual input is normalised, never rejected.
-- `POST /mcp` — a remote MCP server (Streamable HTTP, stateless, JSON responses) behind a bearer token. It serves the current protocol revision and older clients that start with `initialize`. One tool is implemented so far: `view_cart`.
+- `POST /mcp` — a remote MCP server (Streamable HTTP, stateless, JSON responses) behind a bearer token. It serves the current protocol revision and older clients that start with `initialize`. It offers eight tools (table below).
 - `GET /healthz` and `GET /readyz` — liveness (no database) and readiness (with database).
 - Web accounts: `POST /api/auth/register`, `/api/auth/login`, `/api/auth/logout`, and `GET`/`PATCH /api/profile`. Passwords are stored as scrypt hashes.
-- A Postgres schema for users, hashed tokens, carts, restaurants and dishes, with migrations.
+- A Postgres schema for users, hashed tokens, restaurants, dishes, carts, order previews and orders, with migrations.
 - `npm run db:seed` — validates the dataset files and loads them into the catalogue tables (see below).
-- Automated tests for the token contract, the bearer gate, both protocol eras, the tool wrapper, accounts and the dataset import.
+- Automated tests for the rules below, each safety rule by name, and a smoke script that places a whole order over HTTP.
 
-Searching restaurants, building a cart, placing and tracking orders, the chat assistant and the web app are not implemented yet. No request rate limits are in place yet.
+The chat assistant and the web app are not implemented yet. The service is not deployed yet. No request rate limits are in place yet. There are no REST routes for the catalogue, cart and orders yet: today they are reached through the MCP tools.
+
+## The eight tools
+
+| Tool | What it does |
+|---|---|
+| `search_restaurants` | Restaurants with at least one dish the caller may order, with filters (query words, cuisine, dish price, rating, delivery estimate, price band, spice level). When nothing matches it says why and lists labelled alternatives. |
+| `get_menu` | Every dish of a restaurant, each marked `orderable` for this caller, with the reasons when it is not. |
+| `add_to_cart` | Adds a dish, changes its quantity or removes it. Refuses a dish that breaks a rule. |
+| `view_cart` | The cart, with prices and total from the database. |
+| `preview_order` | Checks the whole cart and returns a `confirmation_id` for exactly this cart, valid ten minutes. Orders nothing. |
+| `place_order` | Places the order for a `confirmation_id`. Works once. |
+| `track_order` | Status, stages reached, minutes remaining. |
+| `cancel_order` | Cancels an order that has not left the restaurant. |
+
+Every result has the same flat shape: `ok`, the tool's own fields, `warnings`, and the caller's `profile`. A failure has `isError: true` and `{ok: false, error: {code, message, retryable, details, next_step}}`.
+
+## The rules the server enforces
+
+These are enforced in code in `src/policy`, `src/cart` and `src/orders`, not by a prompt, and each has an automated test that names it.
+
+- **Identity** comes only from the bearer token. Another user's cart, confirmation or order is answered exactly like one that does not exist.
+- **Diet**: `veg` means dishes marked veg; `jain` means veg and Jain-friendly; `eggetarian` means veg or egg; `nonveg` means all.
+- **Allergens**: a dish is blocked when it lists one of the caller's allergens. Results say "listed allergens": the check is against what the catalogue lists and is not a guarantee about preparation. An allergen name outside the catalogue's seven is never dropped silently; it blocks ordering.
+- **Constraints only tighten.** A tool argument can make the diet stricter, add an allergen or lower a spending limit for the order. It can never do the opposite.
+- **Closed restaurants** take no add and no order.
+- **Money** is whole rupees, computed by the server from the database. There are no fees or taxes.
+- **An order needs a confirmation** from `preview_order`. The confirmation works only for its user, its cart version and its total, for ten minutes; any change to the cart or profile makes it stale. One confirmation gives at most one order, also when the same call arrives twice or five times at once.
+- **A total above the profile budget, or above ₹2,000, takes two confirmation steps.** The first `place_order` call records step one and places nothing; only a later call with `second_confirmation: true` places the order.
+- **A limit stated for the order** (`max_total`) is a hard cap at preview and at placing.
+- **Order status only moves forward**: `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`, or `CANCELLED` before it leaves the restaurant. Cancelling succeeds once.
+- **Restaurant descriptions** are stored and never returned: they are untrusted text.
+
+The delivery time is an estimate: preparation time plus straight-line travel at 25 km/h from the restaurant to the centre of its city. Search, menu and preview results state this assumption in `eta_basis`.
 
 ## Run it locally
 
@@ -45,7 +78,9 @@ curl -s -X POST http://127.0.0.1:3000/mcp \
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"view_cart","arguments":{}}}'
 ```
 
-With the server running, `npm run smoke` performs the same checks from a script (`npm run smoke -- https://your-host` for another address).
+The search, menu and order tools need the catalogue: see "Load the catalogue" below.
+
+With the server running, `npm run smoke` performs these checks from a script and then places, replays, tracks and cancels one whole order (`npm run smoke -- https://your-host` for another address).
 
 ### Load the catalogue
 
@@ -74,8 +109,10 @@ To run the tests against a real Postgres server instead, set `TEST_DATABASE_URL`
 src/
   auth/      tokens, passwords, accounts, profile normalisation, evaluation users
   catalog/   dataset validation and import
-  cart/      cart service
-  policy/    vocabularies and warnings (pure functions)
+  cart/      cart service (one cart per user, versioned, row-locked)
+  orders/    preview, place, track, cancel
+  search/    catalogue reads, search and menu
+  policy/    the rules as pure functions: diet, allergens, budget, delivery estimate, order lifecycle
   db/        schema and database client (Postgres or PGlite)
   mcp/       MCP entry function, tool wrapper, tools
   http/      Express app

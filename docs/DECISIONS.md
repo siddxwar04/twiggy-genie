@@ -75,3 +75,36 @@ Decisions that shaped the code in this repository, with the reason for each. Onl
 | Dataset text is treated as untrusted input | Restaurant and dish names may contain only plain characters; markup, quotes and line breaks are refused. A validation message names the row and field and never repeats a value from the file. |
 | Tests use a small hand-written catalogue with ids outside the dataset's ranges | The tests run anywhere without the dataset, and no test can pass by knowing a real row. One extra test checks the real files where they are present. |
 
+## Rules and where they live
+
+| Decision | Why |
+|---|---|
+| Every rule is a pure function in `src/policy`; the cart, search and order services call them; tools and routes are thin | One definition of "may this user have this dish". Search, menu, cart and ordering cannot disagree, and the rules can be tested exhaustively without a database. |
+| Search and menu judge each dish with the same functions as the cart | Search can never offer a dish that the cart would then refuse. The database narrows by city; a city has about 500 dishes, so judging them in memory is cheap. |
+| Constraint arguments (`diet`, `exclude_allergens`, `max_total`) can only tighten | A tool caller, including a language model that was misled, cannot talk the server out of a restriction. Loosening is left to the person, outside the tools. |
+| Constraints given with `add_to_cart` or `preview_order` are stored before anything else and stay stored if the call is then refused | "No peanuts" must hold for the rest of the order whatever happens to that one call. A refusal is therefore returned out of the transaction as a value and thrown only after it commits. |
+| When a constraint or the profile becomes stricter, cart lines that no longer fit are removed and reported | The cart never holds a dish its owner may not have, and the caller is told what was removed. |
+| An allergen name outside the seven the catalogue tracks stops an add and blocks ordering | Going on would look like a check that never happened. |
+| Only `is_open` decides whether a restaurant takes orders | The dataset says a closed restaurant must not take orders; `open_hours` is shown as information and is not compared with the clock. |
+| A web account orders inside its own city; an evaluation token may order anywhere, with a warning | Automated tests address restaurants by id whatever the profile city. |
+| The delivery estimate assumes a delivery point at the centre of the restaurant's city and 25 km/h in a straight line | The dataset gives positions and preparation times, but callers have no shared delivery address. Search, menu and preview results state the assumption in `eta_basis`. |
+| Every query word must be found; filler words are set aside and reported; a word found nowhere is reported as unmatched | A search must not quietly drop the word that mattered. When a word is found nowhere, the answer is no match, the word is named as unmatched, and the results for the remaining words are offered as a labelled alternative. |
+| When nothing matches, alternatives come from a fixed ladder and nothing is chosen | Without the unmatched words, without the number filters, the same cuisine, the cheapest allowed dishes. Diet, allergens, city and open status are never relaxed. |
+
+## Cart and orders
+
+| Decision | Why |
+|---|---|
+| One cart per user, with a version that rises on every change | A confirmation is tied to a version, so any change makes it stale without comparing contents. |
+| Every cart write first locks the user's cart row (`select … for update`) | Two requests for one cart run one after the other. Ten adds at once all count, and two restaurants at once cannot both get in. |
+| Ordering takes two calls: `preview_order` returns a `confirmation_id`, `place_order` consumes it | The caller, human or model, sees the exact items and total before anything is ordered, and the id proves which cart was confirmed. |
+| `place_order` is one transaction: lock the cart, find the confirmation for this user, check the whole cart again, write the order, mark the confirmation used, empty the cart | An order can only exist together with its consumed confirmation. Anything that changed since the preview (profile, a restaurant closing, a price) is caught by the second check. |
+| `orders.preview_id` is required and unique | The database itself rules out an order without a confirmation and two orders from one confirmation. |
+| A used confirmation answers `CONFIRMATION_ALREADY_USED` with the order it made | A client that retries after a lost response learns the order id instead of ordering twice. |
+| Above the profile budget or above ₹2,000: the first `place_order` call records step one and places nothing, whether or not it sets the flag | One message can never count as both confirmations. A bare retry cannot place the order either. |
+| Three budget rules that do not cancel each other: a stated limit is a hard cap; the profile budget and ₹2,000 each require the second step | A stated "under ₹300" must hold. A profile budget is a habit the user may knowingly exceed, with an extra confirmation. |
+| An order stores its whole schedule when it is placed; the status is worked out on read | No background job, timer or queue. A restart or a sleeping server cannot lose or delay a stage. |
+| Order items copy the dish name and price | An order must keep showing what was ordered if the catalogue changes later. |
+| The clock is passed to the order services | Tests move time forward without waiting, so expiry and the whole delivery are tested in milliseconds. |
+| Registration says when an email is already registered | Without email verification there is no honest alternative for the person registering. Login does not reveal it. |
+
