@@ -9,10 +9,12 @@ A food-ordering backend with a remote MCP server and (later) a chat assistant, b
 - `POST /api/eval/token` — creates a fresh user from `{diet, allergens, city, budget}` and returns exactly `{"token": "..."}`. Unusual input is normalised, never rejected.
 - `POST /mcp` — a remote MCP server (Streamable HTTP, stateless, JSON responses) behind a bearer token. It serves the current protocol revision and older clients that start with `initialize`. One tool is implemented so far: `view_cart`.
 - `GET /healthz` and `GET /readyz` — liveness (no database) and readiness (with database).
-- A Postgres schema for users, hashed tokens and carts, with migrations.
-- Automated tests for the token contract, the bearer gate, both protocol eras and the tool wrapper.
+- Web accounts: `POST /api/auth/register`, `/api/auth/login`, `/api/auth/logout`, and `GET`/`PATCH /api/profile`. Passwords are stored as scrypt hashes.
+- A Postgres schema for users, hashed tokens, carts, restaurants and dishes, with migrations.
+- `npm run db:seed` — validates the dataset files and loads them into the catalogue tables (see below).
+- Automated tests for the token contract, the bearer gate, both protocol eras, the tool wrapper, accounts and the dataset import.
 
-Searching restaurants, building a cart, placing and tracking orders, the chat assistant and the web app are not implemented yet.
+Searching restaurants, building a cart, placing and tracking orders, the chat assistant and the web app are not implemented yet. No request rate limits are in place yet.
 
 ## Run it locally
 
@@ -45,6 +47,16 @@ curl -s -X POST http://127.0.0.1:3000/mcp \
 
 With the server running, `npm run smoke` performs the same checks from a script (`npm run smoke -- https://your-host` for another address).
 
+### Load the catalogue
+
+The dataset (120 restaurants, 3,000 dishes) is not part of this repository. Put `restaurants.json` and `dishes.json` in `data/twiggy_genie_v1/` (the folder is git-ignored), then:
+
+```bash
+npm run db:seed                    # or: npm run db:seed -- path/to/folder
+```
+
+Both files are validated in full before anything is written; a problem is reported by row and field and nothing changes. Running it again gives the same rows.
+
 ## Checks
 
 ```bash
@@ -60,7 +72,8 @@ To run the tests against a real Postgres server instead, set `TEST_DATABASE_URL`
 
 ```
 src/
-  auth/      tokens, profile normalisation, evaluation users
+  auth/      tokens, passwords, accounts, profile normalisation, evaluation users
+  catalog/   dataset validation and import
   cart/      cart service
   policy/    vocabularies and warnings (pure functions)
   db/        schema and database client (Postgres or PGlite)
@@ -68,7 +81,7 @@ src/
   http/      Express app
 drizzle/     SQL migrations (generated from src/db/schema.ts)
 tests/       automated tests
-scripts/     migrate, smoke test
+scripts/     migrate, seed, smoke test
 docs/        design decisions
 ```
 

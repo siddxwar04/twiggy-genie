@@ -22,6 +22,10 @@ Decisions that shaped the code in this repository, with the reason for each. Onl
 | Only the SHA-256 hash of a token is stored | A copy of the database does not reveal usable tokens. A fast hash is enough because the token is 256 random bits; slow hashes exist to protect guessable passwords. |
 | The caller's identity comes only from the token | No tool or route accepts a user id. An argument such as `user_id` is ignored and reported back in `ignored_arguments`. |
 | Tokens are accepted only in the `Authorization` header | Query strings end up in logs and browser history. |
+| Passwords are hashed with scrypt (N=2^15, r=8, p=3) from Node's own `crypto` module | A slow, memory-hard hash makes every guess against a stolen table expensive. The built-in implementation avoids a native dependency that has to compile on the host. The parameters are stored with each hash so they can be raised later. |
+| Login gives the same answer for an unknown email and a wrong password, after the same hashing work | Otherwise the endpoint tells an attacker which emails have accounts. |
+| Logging out deletes that one token | Because tokens are looked up on every request, the session ends immediately; other sessions of the same user continue. |
+| A profile change bumps the cart version in the same transaction | An order preview is tied to one cart version. After a change of diet, allergens or budget the old preview must not be usable. |
 
 ## The evaluation token endpoint
 
@@ -59,3 +63,15 @@ Decisions that shaped the code in this repository, with the reason for each. Onl
 | In production the server refuses to start without `DATABASE_URL` | Otherwise a misconfigured deployment would run on an empty embedded database and lose its data on restart. |
 | Database errors are logged without the query and its parameters | The driver puts both in the error message; parameters can include a token hash or profile data. |
 | Any origin may call the API (CORS `*`) | Authentication is a bearer header the caller must already hold; there are no cookies for a hostile page to reuse. |
+
+## Catalogue data
+
+| Decision | Why |
+|---|---|
+| The dataset is loaded by a script and is not committed | Its redistribution terms are not confirmed, so the repository carries only the code that loads it. |
+| Both files are validated in full before a single row is written, and the import is one transaction | A damaged or wrong file is refused as a whole; a failure cannot leave half a catalogue. |
+| Rows are upserted by id and never deleted | Running the script twice gives identical rows, a corrected file updates them, and orders that point at a dish stay valid. The dataset's ids are kept exactly. |
+| Every rule the data must obey is also a database CHECK constraint | Id patterns, the city and allergen vocabularies, whole positive prices and "a Jain-friendly dish is vegetarian" hold even if the import code has a bug. |
+| Dataset text is treated as untrusted input | Restaurant and dish names may contain only plain characters; markup, quotes and line breaks are refused. A validation message names the row and field and never repeats a value from the file. |
+| Tests use a small hand-written catalogue with ids outside the dataset's ranges | The tests run anywhere without the dataset, and no test can pass by knowing a real row. One extra test checks the real files where they are present. |
+
