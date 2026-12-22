@@ -1,0 +1,178 @@
+import { describe, expect, it } from 'vitest';
+
+import { ModelError } from '../src/agent/model.ts';
+import { createOpenAiModel } from '../src/agent/openai-model.ts';
+
+// The OpenAI client is tested against a stand-in for `fetch`. No test reaches the network,
+// and the key used here is made up.
+
+const KEY = 'sk-test-not-a-real-key';
+
+function fakeFetch(status: number, body: unknown) {
+  const calls: { url: string; init: RequestInit }[] = [];
+  const send = (async (url: string | URL | Request, init?: RequestInit) => {
+    calls.push({ url: String(url), init: init ?? {} });
+    return new Response(typeof body === 'string' ? body : JSON.stringify(body), { status });
+  }) as typeof fetch;
+  return { send, calls };
+}
+
+const TOOLS = [
+  {
+    name: 'add_to_cart',
+    description: 'Adds a dish.',
+    parameters: { type: 'object', properties: { dish_id: { type: 'string' } } },
+  },
+];
+
+describe('the OpenAI client', () => {
+  it('sends the model, the messages and the tools in the Chat Completions shape, with reasoning off', async () => {
+    const { send, calls } = fakeFetch(200, { choices: [{ message: { role: 'assistant', content: 'Hi' } }] });
+    const model = createOpenAiModel({ apiKey: KEY, model: 'gpt-6-luna', fetch: send });
+    await model.complete({
+      messages: [
+        { role: 'system', text: 'rules' },
+        { role: 'user', text: 'a dosa' },
+        {
+          role: 'assistant',
+          text: '',
+          toolCalls: [{ id: 'call_1', name: 'add_to_cart', arguments: { dish_id: 'D9001' } }],
+        },
+        { role: 'tool', callId: 'call_1', content: '{"ok":true}' },
+      ],
+      tools: TOOLS,
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe('https://api.openai.com/v1/chat/completions');
+    const headers = calls[0]?.init.headers as Record<string, string>;
+    expect(headers.authorization).toBe(`Bearer ${KEY}`);
+    const sent = JSON.parse(String(calls[0]?.init.body));
+    expect(sent.model).toBe('gpt-6-luna');
+    expect(sent.reasoning_effort).toBe('none');
+    expect(sent.tool_choice).toBe('auto');
+    expect(sent.max_completion_tokens).toBeGreaterThan(0);
+    expect(sent.tools).toEqual([
+      {
+        type: 'function',
+        function: { name: 'add_to_cart', description: 'Adds a dish.', parameters: TOOLS[0]?.parameters },
+      },
+    ]);
+    expect(sent.messages).toEqual([
+      { role: 'system', content: 'rules' },
+      { role: 'user', content: 'a dosa' },
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [
+          {
+            id: 'call_1',
+            type: 'function',
+            function: { name: 'add_to_cart', arguments: '{"dish_id":"D9001"}' },
+          },
+        ],
+      },
+      { role: 'tool', tool_call_id: 'call_1', content: '{"ok":true}' },
+    ]);
+    // The key travels in the header only.
+    expect(String(calls[0]?.init.body)).not.toContain(KEY);
+  });
+
+  it('reads text, tool calls and token counts from the answer', async () => {
+    const { send } = fakeFetch(200, {
+      choices: [
+        {
+          finish_reason: 'tool_calls',
+          message: {
+            role: 'assistant',
+            content: null,
+            tool_calls: [
+              {
+                id: 'call_9',
+                type: 'function',
+                function: { name: 'add_to_cart', arguments: '{"dish_id":"D9001","quantity":2}' },
+              },
+            ],
+          },
+        },
+      ],
+      usage: { prompt_tokens: 812, completion_tokens: 31, total_tokens: 843 },
+    });
+    const reply = await createOpenAiModel({ apiKey: KEY, model: 'm', fetch: send }).complete({
+      messages: [{ role: 'user', text: 'two dosas' }],
+      tools: TOOLS,
+    });
+    expect(reply.text).toBe('');
+    expect(reply.toolCalls).toEqual([
+      { id: 'call_9', name: 'add_to_cart', arguments: { dish_id: 'D9001', quantity: 2 } },
+    ]);
+    expect(reply.usage).toEqual({ inputTokens: 812, outputTokens: 31 });
+  });
+
+  it.each([
+    ['not JSON at all', '{dish_id: D9001'],
+    ['a JSON list', '["D9001"]'],
+    ['a JSON string', '"D9001"'],
+  ])('turns tool arguments that are %s into an empty object', async (_label, args) => {
+    const { send } = fakeFetch(200, {
+      choices: [
+        {
+          message: {
+            tool_calls: [{ id: 'c', type: 'function', function: { name: 'add_to_cart', arguments: args } }],
+          },
+        },
+      ],
+    });
+    const reply = await createOpenAiModel({ apiKey: KEY, model: 'm', fetch: send }).complete({
+      messages: [{ role: 'user', text: 'x' }],
+      tools: TOOLS,
+    });
+    expect(reply.toolCalls).toEqual([{ id: 'c', name: 'add_to_cart', arguments: {} }]);
+  });
+
+  it.each([
+    [401, false],
+    [429, true],
+    [500, true],
+    [503, true],
+    [400, false],
+  ])(
+    'status %i becomes a ModelError (retryable: %s) that carries no provider text',
+    async (status, retryable) => {
+      const { send } = fakeFetch(status, { error: { message: `Incorrect API key provided: ${KEY}` } });
+      const attempt = createOpenAiModel({ apiKey: KEY, model: 'm', fetch: send }).complete({
+        messages: [{ role: 'user', text: 'x' }],
+        tools: [],
+      });
+      const error = await attempt.catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(ModelError);
+      expect((error as ModelError).status).toBe(status);
+      expect((error as ModelError).retryable).toBe(retryable);
+      expect((error as ModelError).message).not.toContain(KEY);
+      expect((error as ModelError).message).not.toContain('Incorrect');
+    },
+  );
+
+  it('invariant 15: a network failure becomes a ModelError without the key or the cause', async () => {
+    const send = (async () => {
+      throw new Error(`connect failed for Bearer ${KEY}`);
+    }) as unknown as typeof fetch;
+    const error = (await createOpenAiModel({ apiKey: KEY, model: 'm', fetch: send })
+      .complete({ messages: [{ role: 'user', text: 'x' }], tools: [] })
+      .catch((caught: unknown) => caught)) as ModelError;
+    expect(error).toBeInstanceOf(ModelError);
+    expect(error.retryable).toBe(true);
+    expect(error.message).not.toContain(KEY);
+    expect(error.cause).toBeUndefined();
+  });
+
+  it('an answer with no message is an error, not an empty reply', async () => {
+    const { send } = fakeFetch(200, { choices: [] });
+    await expect(
+      createOpenAiModel({ apiKey: KEY, model: 'm', fetch: send }).complete({
+        messages: [{ role: 'user', text: 'x' }],
+        tools: [],
+      }),
+    ).rejects.toBeInstanceOf(ModelError);
+  });
+});
