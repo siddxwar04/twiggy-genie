@@ -123,9 +123,20 @@ const FINISHED: Record<string, string> = {
   track_order: 'Checked order status',
 };
 
-/** What the activity line says for one step, while it runs and afterwards. */
+const REFUSED: Record<string, string> = {
+  search_restaurants: 'Search refused',
+  get_menu: 'Menu not read',
+  add_to_cart: 'Order not changed',
+  view_cart: 'Order not checked',
+  preview_order: 'Review not prepared',
+  place_order: 'Order not placed',
+  track_order: 'Status not checked',
+};
+
+/** What the activity line says for one step: while it runs, when it worked, and when the server refused it. */
 export function stepText(step: Step): string {
   if (step.state === 'running') return RUNNING[step.name] ?? 'Working…';
+  if (step.state === 'refused') return REFUSED[step.name] ?? 'Step refused';
   return FINISHED[step.name] ?? 'Finished a step';
 }
 

@@ -43,7 +43,7 @@ export function MenuDialog({
     result: menu,
     failure,
     load,
-  } = useLoaded<Menu>(restaurantId ? `/restaurants/${restaurantId}/menu` : null);
+  } = useLoaded<Menu>(restaurantId ? `/restaurants/${encodeURIComponent(restaurantId)}/menu` : null);
   const [showAll, setShowAll] = useState(false);
   // Each menu opens showing only what fits.
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs when another restaurant is opened
@@ -159,7 +159,7 @@ export function OrdersDialog({
           {result.orders.map((past) => (
             <li key={past.order_id} className="flex items-center gap-3 py-3">
               <div className="min-w-0 flex-1">
-                <p className="font-display text-dish font-medium">{past.restaurant.name}</p>
+                <p className="font-display text-dish font-medium">{past.restaurant?.name}</p>
                 <p className="text-meta text-ink-2">
                   {past.placed_at ? dayAndTime(past.placed_at) : ''} ·{' '}
                   <span className="price">{rupees(past.total)}</span> · {STATUS_LABEL[past.status]}
@@ -168,7 +168,7 @@ export function OrdersDialog({
               <button
                 type="button"
                 className="btn btn-secondary btn-small"
-                aria-label={`${isActive(past) ? 'Track' : 'View'} the order from ${past.restaurant.name}`}
+                aria-label={`${isActive(past) ? 'Track' : 'View'} the order from ${past.restaurant?.name}`}
                 onClick={() => {
                   void order.trackOrder(past.order_id);
                   onClose();

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { allergenLine, blockedText, clockTime, rupees } from '../web/src/lib/format.ts';
+import { allergenLine, blockedText, clockTime, rupees, stepText } from '../web/src/lib/format.ts';
 import { takeEvents } from '../web/src/lib/sse.ts';
 import type { Cart, Order, Profile, Review } from '../web/src/lib/types.ts';
 import {
@@ -60,6 +60,14 @@ describe('wording', () => {
       text: 'Lists shellfish — on your allergen list',
       conflict: true,
     });
+  });
+
+  it('never words a refused step as if it had been done', () => {
+    const step = { id: 'c1', arguments: {}, code: 'SECOND_CONFIRMATION_REQUIRED', message: null, ms: 12 };
+    expect(stepText({ ...step, name: 'place_order', state: 'ok' })).toBe('Placed the order');
+    expect(stepText({ ...step, name: 'place_order', state: 'refused' })).toBe('Order not placed');
+    expect(stepText({ ...step, name: 'add_to_cart', state: 'refused' })).toBe('Order not changed');
+    expect(stepText({ ...step, name: 'some_new_tool', state: 'refused' })).toBe('Step refused');
   });
 
   it('never promises that a dish is free of an allergen or safe', () => {
@@ -155,9 +163,70 @@ describe('what the order ticket shows', () => {
     state = orderReducer(state, { type: 'action-failed', message: 'Order not placed.' });
     expect(state.order).toBeNull();
     expect(state.review).not.toBeNull();
-    state = orderReducer(state, { type: 'order', order: placed });
+    state = orderReducer(state, { type: 'order-placed', order: placed });
     expect(state.order?.order_id).toBe('ord_1');
     expect(state.review).toBeNull();
+  });
+
+  it('keeps a review of the new draft when news of an earlier order arrives', () => {
+    let state = orderReducer(INITIAL_ORDER_STATE, { type: 'order-placed', order: placed });
+    state = orderReducer(state, { type: 'cart', cart: cart(8, [line]) });
+    state = orderReducer(state, { type: 'review-ready', review: review(8) });
+    state = orderReducer(state, { type: 'second-step', confirmationId: 'cf_test' });
+    state = orderReducer(state, { type: 'placing' });
+
+    // The five-second status check of the earlier order.
+    state = orderReducer(state, { type: 'order-updated', order: { ...placed, status: 'PREPARING' } });
+    expect(state.order?.status).toBe('PREPARING');
+    expect(state.review?.confirmation_id).toBe('cf_test');
+    expect(state.reviewStep).toBe(2);
+    expect(state.action).toBe('placing');
+
+    // Looking at another order from the orders list.
+    state = orderReducer(state, { type: 'order-shown', order: { ...placed, order_id: 'ord_0' } });
+    expect(state.order?.order_id).toBe('ord_0');
+    expect(state.review?.confirmation_id).toBe('cf_test');
+  });
+
+  it('ignores late news about an order that is not the one on screen, or that is already finished', () => {
+    let state = orderReducer(INITIAL_ORDER_STATE, {
+      type: 'order-placed',
+      order: { ...placed, order_id: 'ord_2' },
+    });
+    state = orderReducer(state, { type: 'order-updated', order: placed });
+    expect(state.order?.order_id).toBe('ord_2');
+
+    state = orderReducer(state, {
+      type: 'order-updated',
+      order: { ...placed, order_id: 'ord_2', status: 'CANCELLED' },
+    });
+    state = orderReducer(state, {
+      type: 'order-updated',
+      order: { ...placed, order_id: 'ord_2', status: 'PLACED' },
+    });
+    expect(state.order?.status).toBe('CANCELLED');
+  });
+
+  it('does not let an older answer replace a newer cart', () => {
+    let state = orderReducer(INITIAL_ORDER_STATE, {
+      type: 'cart',
+      cart: cart(7, [{ ...line, quantity: 2, line_total: 180 }]),
+    });
+    state = orderReducer(state, { type: 'line-busy', dishId: 'D9001', quantity: 2 });
+    state = orderReducer(state, { type: 'cart', cart: cart(6, [line]) });
+    expect(state.cart?.cart_version).toBe(7);
+    expect(state.cart?.total).toBe(180);
+    expect(state.busyLines).toEqual({});
+  });
+
+  it('does not offer a review that was made for an older cart than the one on screen', () => {
+    let state = orderReducer(INITIAL_ORDER_STATE, {
+      type: 'cart',
+      cart: cart(6, [{ ...line, quantity: 2, line_total: 180 }]),
+    });
+    state = orderReducer(state, { type: 'review-ready', review: review(5) });
+    expect(state.review).toBeNull();
+    expect(state.reviewNotice).toBe('changed');
   });
 
   it('shows the chosen quantity while the server is asked, and the old one if it refuses', () => {

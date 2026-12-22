@@ -67,7 +67,7 @@ export function Ticket({
       {loadError && (
         <Notice tone="blocked" title="Your order could not be loaded.">
           {loadError}{' '}
-          <button type="button" className="font-medium underline" onClick={() => void order.refreshCart()}>
+          <button type="button" className="font-medium underline" onClick={() => void order.resync()}>
             Try again
           </button>
         </Notice>
@@ -298,7 +298,7 @@ function ReviewButton({ order }: { order: OrderApi }) {
 function OrderStrip({ placed }: { placed: Order }) {
   return (
     <p className="rounded-md bg-genie-tint px-3 py-2 text-meta">
-      Your earlier order from {placed.restaurant.name}:{' '}
+      Your earlier order from {placed.restaurant?.name}:{' '}
       <strong>{STATUS_LABEL[placed.status].toLowerCase()}</strong>. See it under Orders.
     </p>
   );
@@ -351,7 +351,7 @@ function PlacedOrder({ placed, order }: { placed: Order; order: OrderApi }) {
       <p className="-mt-2 font-mono text-small break-all text-ink-2">Order {placed.order_id}</p>
 
       <div>
-        <h3 className="text-ui font-semibold">{placed.restaurant.name}</h3>
+        <h3 className="text-ui font-semibold">{placed.restaurant?.name}</h3>
         <ul className="mt-2 flex flex-col gap-1.5">
           {(placed.items ?? []).map((item) => (
             <li key={item.dish_id} className="flex items-baseline gap-2 text-ui">

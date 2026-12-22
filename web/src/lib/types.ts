@@ -109,7 +109,7 @@ export interface Order {
   order_id: string;
   status: OrderStatus;
   total: number;
-  restaurant: { id: string; name: string | null };
+  restaurant?: { id: string; name: string | null };
   items?: CartItem[];
   placed_at?: string;
   estimated_delivery_at?: string;
@@ -138,7 +138,8 @@ export interface ResultBlock {
 }
 
 export type ChatMessage =
-  | { id: string; role: 'user'; text: string }
+  /** `reviewId`: the review that was on screen when this was sent, if any. */
+  | { id: string; role: 'user'; text: string; reviewId: string | null }
   | {
       id: string;
       role: 'genie';
@@ -172,6 +173,6 @@ export type ChatEvent =
       step: 1 | 2;
       confirmation: Partial<Review> & { confirmation_id: string };
     }
-  | { type: 'order'; order: Order }
+  | { type: 'order'; order: { order_id?: string } }
   | { type: 'error'; code: string; message: string; retryable: boolean }
   | { type: 'done'; reason: string };

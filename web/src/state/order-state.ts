@@ -51,7 +51,10 @@ export type OrderAction =
   | { type: 'placing' }
   | { type: 'cancelling' }
   | { type: 'action-failed'; message: string }
-  | { type: 'order'; order: Order }
+  | { type: 'cancel-finished'; message: string | null }
+  | { type: 'order-placed'; order: Order }
+  | { type: 'order-shown'; order: Order }
+  | { type: 'order-updated'; order: Order }
   | { type: 'order-cleared' };
 
 function without<Value>(record: Record<string, Value>, key: string): Record<string, Value> {
@@ -62,6 +65,11 @@ function without<Value>(record: Record<string, Value>, key: string): Record<stri
 export function orderReducer(state: OrderState, action: OrderAction): OrderState {
   switch (action.type) {
     case 'cart': {
+      // The version only ever grows. An answer older than what is on screen (two requests
+      // answered out of order) ends the waiting but does not replace the newer cart.
+      if (state.cart !== null && action.cart.cart_version < state.cart.cart_version) {
+        return { ...state, busyLines: {} };
+      }
       // A review belongs to one version of the cart. Once the cart has moved on, the server
       // would refuse that confirmation, so it is taken off the screen at once.
       const outdated = state.review !== null && state.review.cart_version !== action.cart.cart_version;
@@ -74,6 +82,7 @@ export function orderReducer(state: OrderState, action: OrderAction): OrderState
         review: outdated ? null : state.review,
         reviewStep: outdated ? 1 : state.reviewStep,
         reviewNotice: outdated ? 'changed' : state.reviewNotice,
+        action: outdated ? 'idle' : state.action,
         actionError: outdated ? null : state.actionError,
       };
     }
@@ -97,6 +106,10 @@ export function orderReducer(state: OrderState, action: OrderAction): OrderState
     case 'review-started':
       return { ...state, action: 'reviewing', actionError: null };
     case 'review-ready':
+      // A review made for a cart older than the one on screen is already out of date.
+      if (state.cart !== null && action.review.cart_version < state.cart.cart_version) {
+        return { ...state, review: null, reviewStep: 1, reviewNotice: 'changed', action: 'idle' };
+      }
       return {
         ...state,
         review: action.review,
@@ -124,8 +137,10 @@ export function orderReducer(state: OrderState, action: OrderAction): OrderState
       return { ...state, action: 'cancelling', actionError: null };
     case 'action-failed':
       return { ...state, action: 'idle', actionError: action.message };
-    case 'order':
-      // The server says an order exists (or how it is doing). The review that led to it is over.
+    case 'cancel-finished':
+      return { ...state, action: 'idle', actionError: action.message };
+    case 'order-placed':
+      // The server says an order now exists. The review that led to it is over.
       return {
         ...state,
         order: action.order,
@@ -135,6 +150,15 @@ export function orderReducer(state: OrderState, action: OrderAction): OrderState
         action: 'idle',
         actionError: null,
       };
+    case 'order-shown':
+      // The person asked to see an order. A review of the current draft is left alone.
+      return { ...state, order: action.order };
+    case 'order-updated':
+      // News about the order on screen, and only that one. A finished order stays finished:
+      // an older answer that arrives late cannot bring it back to life.
+      if (state.order?.order_id !== action.order.order_id) return state;
+      if (!isActive(state.order) && isActive(action.order)) return state;
+      return { ...state, order: action.order };
     case 'order-cleared':
       return { ...state, order: null, actionError: null };
   }

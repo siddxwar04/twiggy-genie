@@ -11,9 +11,16 @@ import { INITIAL_ORDER_STATE, isActive, orderReducer, quantityOf } from './order
 
 const POLL_MS = 5000;
 const UNDO_MS = 6000;
+const SECOND_LOOK_MS = 2500;
 
 const reasonOf = (error: unknown) =>
   error instanceof ApiError ? error.message : 'Something went wrong. Please try again.';
+
+/** True when a request may have been carried out although no usable answer came back. */
+const outcomeUnknown = (error: unknown) =>
+  !(error instanceof ApiError) || error.code === 'NETWORK' || error.status >= 500;
+
+const orderPath = (orderId: string) => `/orders/${encodeURIComponent(orderId)}`;
 
 function cartSummary(cart: Cart): string {
   const count = cart.items.reduce((sum, item) => sum + item.quantity, 0);
@@ -21,6 +28,15 @@ function cartSummary(cart: Cart): string {
     ? 'Your order is empty.'
     : `Order total ${rupees(cart.total)}, ${plural(count, 'item')}.`;
 }
+
+/**
+ * How an order fetched from the server is taken in:
+ * - `placed`: it was just created, so the review that led to it is over;
+ * - `shown`: the person asked to see it; a review of the current draft stays;
+ * - `updated`: fresh news about the order already on screen, and nothing else.
+ */
+type Arrival = 'placed' | 'shown' | 'updated';
+const ARRIVAL = { placed: 'order-placed', shown: 'order-shown', updated: 'order-updated' } as const;
 
 export function useOrder(announce: (text: string) => void, alert: (text: string) => void) {
   const [state, dispatch] = useReducer(orderReducer, INITIAL_ORDER_STATE);
@@ -36,11 +52,12 @@ export function useOrder(announce: (text: string) => void, alert: (text: string)
     }
   }, []);
 
-  const trackOrder = useCallback(async (orderId: string) => {
+  /** Fetches one order in full. The ticket never shows an order from a partial answer. */
+  const trackOrder = useCallback(async (orderId: string, arrival: Arrival = 'shown') => {
     try {
-      dispatch({ type: 'order', order: await api<Order>('GET', `/orders/${orderId}`) });
+      dispatch({ type: ARRIVAL[arrival], order: await api<Order>('GET', orderPath(orderId)) });
     } catch (error) {
-      dispatch({ type: 'action-failed', message: reasonOf(error) });
+      if (arrival !== 'updated') dispatch({ type: 'action-failed', message: reasonOf(error) });
     }
   }, []);
 
@@ -57,15 +74,26 @@ export function useOrder(announce: (text: string) => void, alert: (text: string)
     try {
       const { orders } = await api<{ orders: Order[] }>('GET', '/orders');
       const newest = orders[0];
-      if (newest && isActive(newest) && !shown.current.has(newest.order_id))
-        await trackOrder(newest.order_id);
+      if (newest && isActive(newest) && !shown.current.has(newest.order_id)) {
+        await trackOrder(newest.order_id, 'placed');
+      }
     } catch {
       // The cart call above already reports a server that cannot be reached.
     }
   }, [refreshCart, trackOrder]);
 
+  /** The same, and once more a little later: the server may still be finishing the request. */
+  const resyncSoon = useCallback(() => {
+    void resync();
+    setTimeout(() => void resync(), SECOND_LOOK_MS);
+  }, [resync]);
+
+  // On arrival, and whenever the connection comes back.
   useEffect(() => {
     void resync();
+    const onOnline = () => void resync();
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
   }, [resync]);
 
   // An order on its way is asked about every few seconds; the status is the server's.
@@ -74,13 +102,9 @@ export function useOrder(announce: (text: string) => void, alert: (text: string)
   const lastStatus = useRef<string | null>(null);
   useEffect(() => {
     if (!orderId || !following) return;
-    const timer = setInterval(() => {
-      api<Order>('GET', `/orders/${orderId}`)
-        .then((order) => dispatch({ type: 'order', order }))
-        .catch(() => undefined);
-    }, POLL_MS);
+    const timer = setInterval(() => void trackOrder(orderId, 'updated'), POLL_MS);
     return () => clearInterval(timer);
-  }, [orderId, following]);
+  }, [orderId, following, trackOrder]);
   useEffect(() => {
     const status = state.order?.status ?? null;
     if (status && lastStatus.current && status !== lastStatus.current) {
@@ -94,10 +118,10 @@ export function useOrder(announce: (text: string) => void, alert: (text: string)
   useEffect(() => {
     if (!expiresAt) return;
     const wait = new Date(expiresAt).getTime() - Date.now();
-    const timer = setTimeout(
-      () => dispatch({ type: 'review-dropped', notice: 'expired' }),
-      Math.max(0, wait),
-    );
+    // A review that looks expired on arrival means this device's clock is off. The server
+    // keeps the time; it will refuse the confirmation if it really is too old.
+    if (wait <= 0) return;
+    const timer = setTimeout(() => dispatch({ type: 'review-dropped', notice: 'expired' }), wait);
     return () => clearTimeout(timer);
   }, [expiresAt]);
 
@@ -129,9 +153,11 @@ export function useOrder(announce: (text: string) => void, alert: (text: string)
       } catch (error) {
         dispatch({ type: 'line-failed', dishId: dish.id, message: reasonOf(error) });
         alert(`${dish.name} was not changed. ${reasonOf(error)}`);
+        // Without an answer the change may still have happened; show what the server has.
+        if (outcomeUnknown(error)) void refreshCart();
       }
     },
-    [announce, alert],
+    [announce, alert, refreshCart],
   );
 
   const undoRemove = useCallback(() => {
@@ -165,7 +191,9 @@ export function useOrder(announce: (text: string) => void, alert: (text: string)
         confirmation_id: review.confirmation_id,
         second_confirmation: reviewStep === 2,
       });
-      dispatch({ type: 'order', order });
+      // The answer is the order itself; a shortened answer is completed from the server.
+      if (order.restaurant) dispatch({ type: 'order-placed', order });
+      else await trackOrder(order.order_id, 'placed');
       announce(`Order placed. Total ${rupees(order.total)}.`);
       void refreshCart();
     } catch (error) {
@@ -175,7 +203,7 @@ export function useOrder(announce: (text: string) => void, alert: (text: string)
         announce(`This order is ${rupees(review.total)}. Please confirm once more.`);
       } else if (code === 'CONFIRMATION_ALREADY_USED' && error instanceof ApiError) {
         // The first press did place it (a double press, or an answer lost on the way).
-        await trackOrder(String(error.body.order_id));
+        await trackOrder(String(error.body.order_id), 'placed');
         void refreshCart();
       } else if (
         code === 'CONFIRMATION_STALE' ||
@@ -185,19 +213,21 @@ export function useOrder(announce: (text: string) => void, alert: (text: string)
         dispatch({ type: 'review-dropped', notice: code === 'CONFIRMATION_EXPIRED' ? 'expired' : 'changed' });
         alert('Order not placed. Review it again before placing.');
         void refreshCart();
-      } else if (code === 'NETWORK') {
+      } else if (outcomeUnknown(error)) {
+        // No usable answer: the order may or may not exist. Say so, and ask the server.
         dispatch({
           type: 'action-failed',
           message:
-            'The connection dropped before the answer arrived. Press the button again: it cannot place a second order.',
+            'No answer arrived, so the order may or may not have been placed. Checking now. If this review is still here, press the button again: it cannot place a second order.',
         });
-        alert('The connection dropped. The order may not have been placed.');
+        alert('No answer arrived. The order may or may not have been placed.');
+        resyncSoon();
       } else {
         dispatch({ type: 'action-failed', message: `Order not placed. ${reasonOf(error)}` });
         alert(`Order not placed. ${reasonOf(error)}`);
       }
     }
-  }, [announce, alert, refreshCart, trackOrder]);
+  }, [announce, alert, refreshCart, trackOrder, resyncSoon]);
 
   /** "Keep editing" and "Go back to my order": the review is put away; nothing was ordered. */
   const keepEditing = useCallback(() => {
@@ -210,11 +240,19 @@ export function useOrder(announce: (text: string) => void, alert: (text: string)
     if (!order || latest.current.action !== 'idle') return;
     dispatch({ type: 'cancelling' });
     try {
-      dispatch({ type: 'order', order: await api<Order>('POST', `/orders/${order.order_id}/cancel`) });
+      const cancelled = await api<Order>('POST', `${orderPath(order.order_id)}/cancel`);
+      dispatch({ type: 'cancel-finished', message: null });
+      if (cancelled.restaurant) dispatch({ type: 'order-updated', order: cancelled });
+      else await trackOrder(order.order_id, 'updated');
       announce('Order cancelled. Nothing will be delivered.');
     } catch (error) {
-      dispatch({ type: 'action-failed', message: `Not cancelled. ${reasonOf(error)}` });
-      void trackOrder(order.order_id);
+      dispatch({
+        type: 'cancel-finished',
+        message: outcomeUnknown(error)
+          ? 'No answer arrived. The status below is the latest from the server.'
+          : `Not cancelled. ${reasonOf(error)}`,
+      });
+      void trackOrder(order.order_id, 'updated');
     }
   }, [announce, trackOrder]);
 
@@ -234,21 +272,24 @@ export function useOrder(announce: (text: string) => void, alert: (text: string)
   const fromChat = useMemo(
     () => ({
       cart: (cart: Cart) => dispatch({ type: 'cart', cart }),
-      review: (review: Review) => dispatch({ type: 'review-ready', review }),
-      secondStep: (confirmationId: string) => dispatch({ type: 'second-step', confirmationId }),
-      order: (order: Order) => {
-        dispatch({ type: 'order', order });
-        // The event may be a summary; the full order follows.
-        void trackOrder(order.order_id);
+      review: (review: Review) => {
+        dispatch({ type: 'review-ready', review });
+        // The cart may have changed since the events of this reply began; the cart the
+        // server has now decides whether this review still stands.
+        void refreshCart();
       },
+      secondStep: (confirmationId: string) => dispatch({ type: 'second-step', confirmationId }),
+      /** The chat reported an order. Its event may be a summary, so the full order is fetched. */
+      order: (orderId: string, arrival: 'placed' | 'shown') => void trackOrder(orderId, arrival),
     }),
-    [trackOrder],
+    [refreshCart, trackOrder],
   );
 
   return {
     state,
     refreshCart,
     resync,
+    resyncSoon,
     setQuantity,
     undoRemove,
     requestReview,

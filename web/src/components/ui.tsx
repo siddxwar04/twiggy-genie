@@ -170,6 +170,10 @@ export function Modal({
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const titleId = useId();
+  // The close event also fires when this component closes the dialog itself (another dialog
+  // took its place). Only a close the person made is reported.
+  const wanted = useRef(open);
+  wanted.current = open;
 
   useEffect(() => {
     const element = dialog.current;
@@ -187,7 +191,7 @@ export function Modal({
     <dialog
       ref={dialog}
       aria-labelledby={titleId}
-      onClose={onClose}
+      onClose={() => wanted.current && onClose()}
       // A press on the dimmed area outside the panel closes it, like Escape.
       onClick={(event) => event.target === dialog.current && onClose()}
       className={`mx-auto mt-auto mb-0 max-h-[88dvh] w-full max-w-none animate-sheet flex-col rounded-t-2xl bg-surface p-0 shadow-overlay open:flex lg:my-auto lg:max-h-[80dvh] lg:rounded-[10px] ${wide ? 'lg:max-w-[720px]' : 'lg:max-w-[480px]'}`}

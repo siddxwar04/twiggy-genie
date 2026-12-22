@@ -70,10 +70,16 @@ export function ReviewActions({
   const { reviewStep, action, actionError } = order.state;
   const placing = action === 'placing';
   const goBack = useRef<HTMLButtonElement>(null);
+  const pressedHere = useRef(false);
+  const place = () => {
+    pressedHere.current = true;
+    void order.placeOrder();
+  };
 
-  // When the second question appears, focus goes to the choice that orders nothing.
+  // When the second question follows a press of this button, focus goes to the choice that
+  // orders nothing. A "yes" typed in the message box leaves focus where the person is typing.
   useEffect(() => {
-    if (reviewStep === 2) goBack.current?.focus();
+    if (reviewStep === 2 && pressedHere.current) goBack.current?.focus();
   }, [reviewStep]);
 
   return (
@@ -120,24 +126,14 @@ export function ReviewActions({
             >
               Go back to my order
             </button>
-            <button
-              type="button"
-              className="btn btn-primary flex-1"
-              aria-disabled={placing}
-              onClick={() => void order.placeOrder()}
-            >
+            <button type="button" className="btn btn-primary flex-1" aria-disabled={placing} onClick={place}>
               {placing ? 'Placing…' : `Place ${rupees(review.total)} order`}
             </button>
           </div>
         </div>
       ) : (
         <div className="flex flex-col gap-2">
-          <button
-            type="button"
-            className="btn btn-primary w-full"
-            aria-disabled={placing}
-            onClick={() => void order.placeOrder()}
-          >
+          <button type="button" className="btn btn-primary w-full" aria-disabled={placing} onClick={place}>
             {placing ? 'Placing…' : `Place order · ${rupees(review.total)}`}
           </button>
           <div className="flex items-center justify-between gap-3">

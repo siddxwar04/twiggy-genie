@@ -44,9 +44,12 @@ export function useChat(order: OrderApi, announce: (text: string) => void) {
   }, []);
 
   const send = useCallback(
-    async (text: string) => {
+    /** `mayConfirm` is false when a message is sent again and the review it was typed for is gone. */
+    async (text: string, mayConfirm = true) => {
       const message = text.trim();
       if (message === '' || stopper.current) return;
+      // A typed "yes" counts only for the review that is on the screen right now.
+      const review = mayConfirm ? order.state.review : null;
 
       const history = shown.current
         .filter((turn) => turn.text.trim() !== '')
@@ -58,7 +61,7 @@ export function useChat(order: OrderApi, announce: (text: string) => void) {
       // The person's own words appear at once; the reply starts empty and fills in.
       setMessages((all) => [
         ...all,
-        { id: newId(), role: 'user', text: message },
+        { id: newId(), role: 'user', text: message, reviewId: review?.confirmation_id ?? null },
         {
           id: newId(),
           role: 'genie',
@@ -76,10 +79,10 @@ export function useChat(order: OrderApi, announce: (text: string) => void) {
 
       const controller = new AbortController();
       stopper.current = controller;
-      // A typed "yes" counts only for the review that is on the screen right now.
-      const review = order.state.review;
       let finished = false;
+      let failed = false;
       let spoken = '';
+      let lastTool = '';
 
       const onEvent = (event: ChatEvent) => {
         switch (event.type) {
@@ -87,6 +90,7 @@ export function useChat(order: OrderApi, announce: (text: string) => void) {
             order.fromChat.cart(event.cart);
             break;
           case 'tool_start':
+            lastTool = event.name;
             patchReply((reply) => ({
               ...reply,
               steps: [
@@ -138,9 +142,13 @@ export function useChat(order: OrderApi, announce: (text: string) => void) {
             }
             break;
           case 'order':
-            if (event.order.order_id) order.fromChat.order(event.order);
+            // After place_order this is a new order; after track_order it is one the person asked about.
+            if (event.order.order_id) {
+              order.fromChat.order(event.order.order_id, lastTool === 'place_order' ? 'placed' : 'shown');
+            }
             break;
           case 'error':
+            failed = true;
             patchReply((reply) => ({
               ...reply,
               error: { code: event.code, message: event.message, retryable: event.retryable },
@@ -174,7 +182,10 @@ export function useChat(order: OrderApi, announce: (text: string) => void) {
             state: 'stopped',
             error: { code: 'INTERRUPTED', message: 'Reply interrupted.', retryable: true },
           }));
-          void order.resync();
+          order.resyncSoon();
+        } else if (failed) {
+          // The server gave up part-way; a step may have run before it did.
+          order.resyncSoon();
         }
       } catch (error) {
         if (controller.signal.aborted) {
@@ -191,7 +202,7 @@ export function useChat(order: OrderApi, announce: (text: string) => void) {
           patchReply((reply) => ({ ...reply, state: 'stopped', error: failure }));
         }
         // Whatever happened before the stop is on the server; show it.
-        void order.resync();
+        order.resyncSoon();
       } finally {
         stopper.current = null;
         setBusy(false);
@@ -206,8 +217,11 @@ export function useChat(order: OrderApi, announce: (text: string) => void) {
   /** Sends the last message again, after a failure. */
   const retry = useCallback(() => {
     const lastUser = shown.current.findLast((turn) => turn.role === 'user');
-    if (lastUser) void send(lastUser.text);
-  }, [send]);
+    if (lastUser?.role !== 'user') return;
+    // A "yes" typed for one review must not confirm a different one that came later.
+    const sameReview = lastUser.reviewId === (order.state.review?.confirmation_id ?? null);
+    void send(lastUser.text, sameReview);
+  }, [send, order.state.review]);
 
   const reset = useCallback(() => setMessages([]), []);
 
