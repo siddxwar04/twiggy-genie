@@ -1,4 +1,11 @@
-import { ALLERGENS, type Allergen, type Diet, type VegType } from './vocabulary.ts';
+import {
+  ALLERGENS,
+  type Allergen,
+  type City,
+  type Diet,
+  type TokenKind,
+  type VegType,
+} from './vocabulary.ts';
 
 // The diet and allergen rules, as pure functions: no database, no HTTP, no clock.
 // Every place that must decide "may this user have this dish?" calls these functions.
@@ -17,6 +24,12 @@ export interface Constraints {
   allergens: Allergen[];
   /** A total the user stated for this order, in rupees. A hard cap; null when none was stated. */
   maxTotal: number | null;
+}
+
+/** The two limits that decide whether a dish is allowed. */
+export interface DietAndAllergens {
+  diet: Diet;
+  allergens: readonly Allergen[];
 }
 
 /** The extra limits stored on a cart. They can only add to the profile, never relax it. */
@@ -61,10 +74,7 @@ export type BlockReason =
   | { code: 'ALLERGEN_VIOLATION'; allergens: Allergen[] };
 
 /** Every reason this dish may not be ordered under these constraints. Empty means it may. */
-export function dishBlockReasons(
-  dish: DishFacts,
-  constraints: Pick<Constraints, 'diet' | 'allergens'>,
-): BlockReason[] {
+export function dishBlockReasons(dish: DishFacts, constraints: DietAndAllergens): BlockReason[] {
   const reasons: BlockReason[] = [];
   if (!dietAllows(constraints.diet, dish)) {
     reasons.push({
@@ -128,4 +138,54 @@ export function tightenExtras(
     extras.statedMaxTotal !== current.statedMaxTotal ||
     extras.extraAllergens.length !== unionOfAllergens(current.extraAllergens).length;
   return { extras, changed };
+}
+
+// ------------------------------------------------------------------ restaurant rules
+
+/** What the rules need to know about where a dish comes from. */
+export interface RestaurantFacts {
+  isOpen: boolean;
+  city: City;
+}
+
+/** What the rules need to know about who is ordering. */
+export interface Shopper {
+  tokenKind: TokenKind;
+  city: City | null;
+}
+
+/**
+ * A web account orders only inside its own city. An evaluation token may order anywhere
+ * (its tests name restaurants by id); it gets a warning instead. No city means no limit.
+ */
+export function cityAllows(shopper: Shopper, restaurantCity: City): boolean {
+  return shopper.tokenKind === 'eval' || shopper.city === null || shopper.city === restaurantCity;
+}
+
+export type OrderBlockReason =
+  | BlockReason
+  | { code: 'RESTAURANT_CLOSED' }
+  | { code: 'OUTSIDE_DELIVERY_CITY'; restaurant_city: City; profile_city: City | null };
+
+/**
+ * Every reason this shopper may not order this dish from this restaurant right now.
+ * Menus use the whole list to flag a dish; adding to a cart refuses on the first entry.
+ * Only `is_open` decides whether a restaurant takes orders; its opening hours are information.
+ */
+export function orderBlockReasons(
+  dish: DishFacts,
+  restaurant: RestaurantFacts,
+  constraints: DietAndAllergens,
+  shopper: Shopper,
+): OrderBlockReason[] {
+  const reasons: OrderBlockReason[] = [];
+  if (!restaurant.isOpen) reasons.push({ code: 'RESTAURANT_CLOSED' });
+  if (!cityAllows(shopper, restaurant.city)) {
+    reasons.push({
+      code: 'OUTSIDE_DELIVERY_CITY',
+      restaurant_city: restaurant.city,
+      profile_city: shopper.city,
+    });
+  }
+  return [...reasons, ...dishBlockReasons(dish, constraints)];
 }
