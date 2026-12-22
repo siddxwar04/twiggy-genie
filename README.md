@@ -14,7 +14,9 @@ A food-ordering backend with a remote MCP server and (later) a chat assistant, b
 - `npm run db:seed` — validates the dataset files and loads them into the catalogue tables (see below).
 - Automated tests for the rules below, each safety rule by name, and a smoke script that places a whole order over HTTP.
 
-The chat assistant and the web app are not implemented yet. The service is not deployed yet. No request rate limits are in place yet. There are no REST routes for the catalogue, cart and orders yet: today they are reached through the MCP tools.
+- REST routes for a web app: `GET /api/cart`, `POST /api/cart/items`, `DELETE /api/cart/constraints`, `GET /api/orders`, `GET /api/orders/:id`. They call the same services as the tools.
+
+The chat assistant and the web app are not implemented yet. The service is not deployed yet. No request rate limits are in place yet. Searching, previewing, placing and cancelling are reached through the MCP tools only.
 
 ## The eight tools
 
@@ -41,9 +43,10 @@ These are enforced in code in `src/policy`, `src/cart` and `src/orders`, not by 
 - **Constraints only tighten.** A tool argument can make the diet stricter, add an allergen or lower a spending limit for the order. It can never do the opposite.
 - **Closed restaurants** take no add and no order.
 - **Money** is whole rupees, computed by the server from the database. There are no fees or taxes.
-- **An order needs a confirmation** from `preview_order`. The confirmation works only for its user, its cart version and its total, for ten minutes; any change to the cart or profile makes it stale. One confirmation gives at most one order, also when the same call arrives twice or five times at once.
+- **An order needs a confirmation** from `preview_order`. The confirmation works only for its user, its cart version, its exact lines and its total, for ten minutes; any change to the cart or profile makes it stale. One confirmation gives at most one order, also when the same call arrives twice or five times at once.
 - **A total above the profile budget, or above ₹2,000, takes two confirmation steps.** The first `place_order` call records step one and places nothing; only a later call with `second_confirmation: true` places the order.
-- **A limit stated for the order** (`max_total`) is a hard cap at preview and at placing.
+- **A limit stated for the order** (`max_total`) is a hard cap: an add that would pass it is refused, and preview and placing check the total again.
+- **A constraint that cannot be read with certainty stops the call.** A limit must be a plain amount and a diet must be one of the four; the same argument sent under two names with different values is refused. Nothing is guessed, because a stored constraint cannot be loosened by a tool.
 - **Order status only moves forward**: `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`, or `CANCELLED` before it leaves the restaurant. Cancelling succeeds once.
 - **Restaurant descriptions** are stored and never returned: they are untrusted text.
 
