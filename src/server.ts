@@ -1,0 +1,38 @@
+import { loadConfig } from './config.ts';
+import { openDatabase } from './db/client.ts';
+import { createApp } from './http/app.ts';
+import { createLogger } from './logger.ts';
+
+const config = loadConfig();
+const logger = createLogger(config.logLevel);
+
+const database = openDatabase({
+  url: config.databaseUrl,
+  pgliteDir: config.pgliteDir,
+  onError: (error) => logger.error({ err: error }, 'database connection error'),
+});
+// Pending migrations are applied before the port opens, so a request never meets an old schema.
+await database.migrate();
+
+const { app, close } = createApp({ database, logger });
+const listener = app.listen(config.port, config.host, (error?: Error) => {
+  // Express calls this with an error when the port cannot be opened (for example, already in use).
+  if (error) {
+    logger.fatal({ err: error }, 'could not start listening');
+    process.exit(1);
+  }
+  logger.info({ host: config.host, port: config.port, database: database.driver }, 'server listening');
+});
+
+let stopping = false;
+async function shutdown(signal: string): Promise<void> {
+  if (stopping) return;
+  stopping = true;
+  logger.info({ signal }, 'shutting down');
+  listener.close();
+  await close();
+  await database.close();
+  process.exit(0);
+}
+process.on('SIGINT', () => void shutdown('SIGINT'));
+process.on('SIGTERM', () => void shutdown('SIGTERM'));

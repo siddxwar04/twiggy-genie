@@ -1,0 +1,131 @@
+import { randomUUID } from 'node:crypto';
+
+import { toNodeHandler } from '@modelcontextprotocol/node';
+import express, { type ErrorRequestHandler, type Express, type RequestHandler } from 'express';
+
+import { createEvalUser } from '../auth/eval-user.ts';
+import type { Database } from '../db/client.ts';
+import { AppError, httpStatusFor, toAppError, toErrorBody } from '../errors.ts';
+import { type Logger, requestContext } from '../logger.ts';
+import type { Tool } from '../mcp/define-tool.ts';
+import { createMcpEntry } from '../mcp/entry.ts';
+import { parseLooseBody } from './loose-body.ts';
+
+export interface AppDeps {
+  database: Database;
+  logger: Logger;
+  /** Tests may replace the MCP tool list. */
+  tools?: Tool[];
+}
+
+const CORS_HEADERS =
+  'authorization, content-type, accept, mcp-protocol-version, mcp-session-id, mcp-method, mcp-name, last-event-id';
+
+export function createApp(deps: AppDeps): { app: Express; close(): Promise<void> } {
+  const { database, logger } = deps;
+  const mcp = createMcpEntry({ db: database.db, logger, tools: deps.tools });
+  const mcpNodeHandler = toNodeHandler(mcp, {
+    onerror: (error) => logger.error({ err: error }, 'mcp adapter failed'),
+  });
+
+  const app = express();
+  app.disable('x-powered-by');
+  // The hosting platform terminates TLS in front of us; trust its one proxy hop for client addresses.
+  app.set('trust proxy', 1);
+
+  // Every request gets an id that appears on all of its log lines and in a response header.
+  // Only the path is logged: never the query string, headers or body.
+  const requestLog: RequestHandler = (req, res, next) => {
+    const requestId = randomUUID();
+    const started = performance.now();
+    res.setHeader('x-request-id', requestId);
+    requestContext.run({ requestId }, () => {
+      res.on('finish', () => {
+        logger.info(
+          {
+            method: req.method,
+            path: req.path,
+            status: res.statusCode,
+            ms: Math.round(performance.now() - started),
+          },
+          'request',
+        );
+      });
+      next();
+    });
+  };
+  app.use(requestLog);
+
+  // Any origin may call the API. That is safe here because authentication is a bearer
+  // header the caller must already hold; there are no cookies for a hostile page to ride on.
+  const cors: RequestHandler = (req, res, next) => {
+    res.setHeader('access-control-allow-origin', '*');
+    res.setHeader('access-control-expose-headers', 'x-request-id, www-authenticate');
+    if (req.method === 'OPTIONS') {
+      res.setHeader('access-control-allow-methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+      res.setHeader('access-control-allow-headers', CORS_HEADERS);
+      res.setHeader('access-control-max-age', '600');
+      res.status(204).end();
+      return;
+    }
+    next();
+  };
+  app.use(cors);
+
+  // Liveness: answers without touching the database, so a slow database cannot make the
+  // platform think the process is dead.
+  app.get('/healthz', (_req, res) => {
+    res.json({ status: 'ok' });
+  });
+
+  // Readiness: can we actually serve requests that need the database?
+  app.get('/readyz', async (_req, res) => {
+    try {
+      await database.ping();
+      res.json({ status: 'ready', database: database.driver });
+    } catch (error) {
+      logger.error({ err: error }, 'readiness check failed');
+      res.status(503).json({ status: 'unavailable' });
+    }
+  });
+
+  // The evaluation contract: a profile in, exactly {"token": "..."} out.
+  // The body is read as text so that a wrong or missing Content-Type cannot cause a rejection.
+  app.post('/api/eval/token', express.text({ type: () => true, limit: '32kb' }), async (req, res) => {
+    const body = parseLooseBody(typeof req.body === 'string' ? req.body : '');
+    if (!body) {
+      throw new AppError('VALIDATION_ERROR', 'The request body must be a JSON object.', {
+        nextStep: 'Send for example {"diet":"veg","allergens":[],"city":"Bengaluru","budget":500}.',
+      });
+    }
+    const token = await createEvalUser(database.db, body);
+    res.status(200).json({ token });
+  });
+
+  // The body is not parsed here: the MCP entry reads the raw request itself.
+  app.all('/mcp', (req, res) => {
+    mcpNodeHandler(req, res).catch((error: unknown) => logger.error({ err: error }, 'mcp adapter failed'));
+  });
+
+  app.use((_req, _res, next) => {
+    next(new AppError('NOT_FOUND', 'No such route.'));
+  });
+
+  const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
+    let appError: AppError;
+    if (error instanceof AppError) {
+      appError = error;
+    } else if (typeof error?.status === 'number' && error.status >= 400 && error.status < 500) {
+      // Raised by Express's body reader: too large, bad encoding, aborted.
+      appError = new AppError('VALIDATION_ERROR', 'The request body could not be read.');
+    } else {
+      logger.error({ err: error }, 'request failed');
+      appError = toAppError(error);
+    }
+    if (res.headersSent) return;
+    res.status(httpStatusFor(appError.code)).json(toErrorBody(appError));
+  };
+  app.use(errorHandler);
+
+  return { app, close: () => mcp.close() };
+}

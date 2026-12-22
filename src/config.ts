@@ -1,0 +1,45 @@
+import * as z from 'zod';
+
+const emptyToUndefined = (value: unknown) => (value === '' ? undefined : value);
+
+const envSchema = z.object({
+  NODE_ENV: z.preprocess(
+    emptyToUndefined,
+    z.enum(['development', 'test', 'production']).default('development'),
+  ),
+  PORT: z.preprocess(emptyToUndefined, z.coerce.number().int().min(0).max(65535).default(3000)),
+  HOST: z.preprocess(emptyToUndefined, z.string().optional()),
+  DATABASE_URL: z.preprocess(emptyToUndefined, z.string().optional()),
+  PGLITE_DIR: z.preprocess(emptyToUndefined, z.string().default('./pgdata')),
+  LOG_LEVEL: z.preprocess(
+    emptyToUndefined,
+    z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+  ),
+});
+
+export interface Config {
+  nodeEnv: 'development' | 'test' | 'production';
+  port: number;
+  host: string;
+  databaseUrl: string | undefined;
+  pgliteDir: string;
+  logLevel: string;
+}
+
+/** Reads and validates the environment once, at start-up. A bad value stops the process. */
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  const parsed = envSchema.parse(env);
+  if (parsed.NODE_ENV === 'production' && !parsed.DATABASE_URL) {
+    // Without this check a deployment would start on an empty embedded database and lose every order on restart.
+    throw new Error('DATABASE_URL is required when NODE_ENV=production');
+  }
+  return {
+    nodeEnv: parsed.NODE_ENV,
+    port: parsed.PORT,
+    // A hosting platform routes traffic from outside the container; a laptop should not listen publicly.
+    host: parsed.HOST ?? (parsed.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1'),
+    databaseUrl: parsed.DATABASE_URL,
+    pgliteDir: parsed.PGLITE_DIR,
+    logLevel: parsed.LOG_LEVEL,
+  };
+}
