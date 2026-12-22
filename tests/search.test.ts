@@ -115,6 +115,20 @@ describe('search_restaurants', () => {
     expect(ids(await search(NONVEG, { [alias]: 'thali' }))).toEqual(['R902']);
   });
 
+  it.each(['idlies', 'dosas', 'platters'])('finds the plural %j', async (query) => {
+    expect((await search(NONVEG, { query })).restaurants.length).toBeGreaterThan(0);
+  });
+
+  it('reports the words beyond the eighth instead of dropping them silently', async () => {
+    const result = await search(NONVEG, { query: 'one two three four five six seven eight dosa' });
+    expect(result.ignored_query_words).toContain('dosa');
+    expect(result.unmatched_query_words).toHaveLength(8);
+  });
+
+  it('reads the cuisine "South Indian food" as South Indian', async () => {
+    expect(ids(await search(NONVEG, { cuisine: 'South Indian food' }))).toEqual(['R901']);
+  });
+
   it('sets filler words aside and reports them', async () => {
     const result = await search(NONVEG, { query: 'please find me some South Indian food' });
     expect(ids(result)).toEqual(['R901']);
@@ -376,6 +390,14 @@ describe('when nothing matches', () => {
     expect(result.reasons).toEqual([{ code: 'NO_TEXT_MATCH', dishes: 0 }]);
     expect(result.available_cuisines).toEqual(['Chinese', 'North Indian', 'South Indian']);
     expect(result.alternatives.map((entry: Json) => entry.relaxed)).toEqual(['cheapest']);
+  });
+
+  it('says in the cuisine and cheapest alternatives that the limits are not applied there', async () => {
+    const result = await search(NONVEG, { query: 'platter', max_price: 500, max_total: 600 });
+    const notes = Object.fromEntries(result.alternatives.map((entry: Json) => [entry.relaxed, entry.note]));
+    expect(notes.cheapest).toContain('Not limited by: max_price, max_total.');
+    const unlimited = await search(NONVEG, { cuisine: 'Desserts' });
+    expect(unlimited.alternatives[0].note).not.toContain('Not limited by');
   });
 
   it('offers the same search without the number filters, and labels it', async () => {

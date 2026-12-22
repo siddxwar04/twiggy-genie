@@ -64,8 +64,17 @@ interface Candidate {
 
 const wordsOf = (text: string): string[] => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 
-/** "biryanis" finds "biryani": a plural "s" is dropped from longer words. */
-const stem = (word: string): string => (word.length > 3 && word.endsWith('s') ? word.slice(0, -1) : word);
+/**
+ * Plural endings are dropped from longer words, so "biryanis" finds "biryani", "curries"
+ * finds "curry" and "sandwiches" finds "sandwich". Words match by their start, so a stem
+ * that is a little too short ("noodl") still finds its word.
+ */
+function stem(word: string): string {
+  for (const ending of ['ies', 'es', 's']) {
+    if (word.endsWith(ending) && word.length - ending.length >= 3) return word.slice(0, -ending.length);
+  }
+  return word;
+}
 
 /** A number must match a whole word ("7" is not "17"); other words match the start of a word. */
 function wordFits(queryWord: string, words: readonly string[]): boolean {
@@ -207,15 +216,19 @@ export async function searchRestaurants(
   // Filler words ("some", "food", "please") are set aside and reported. Every other word
   // must be found, so a search never quietly drops the word that mattered.
   const typed = wordsOf(filters.query ?? '');
-  const fillerWords = [...new Set(typed.filter((word) => FILLER_WORDS.has(word)))];
-  const queryWords = [...new Set(typed.filter((word) => !FILLER_WORDS.has(word)).map(stem))].slice(
-    0,
-    MAX_QUERY_WORDS,
-  );
+  const meaningful = [...new Set(typed.filter((word) => !FILLER_WORDS.has(word)).map(stem))];
+  const queryWords = meaningful.slice(0, MAX_QUERY_WORDS);
+  // Words beyond the limit are not searched for, and are reported with the filler words.
+  const fillerWords = [
+    ...new Set([...typed.filter((word) => FILLER_WORDS.has(word)), ...meaningful.slice(MAX_QUERY_WORDS)]),
+  ].slice(0, 20);
   const unmatchedWords = queryWords.filter(
     (word) => !candidates.some((candidate) => wordFits(word, candidate.words)),
   );
-  const cuisineWords = wordsOf(filters.cuisine ?? '').map(stem);
+  // "South Indian food" names the cuisine South Indian.
+  const cuisineWords = wordsOf(filters.cuisine ?? '')
+    .filter((word) => !FILLER_WORDS.has(word))
+    .map(stem);
 
   const inCuisine = (candidate: Candidate) => allFit(cuisineWords, wordsOf(candidate.restaurant.cuisine));
   const textMatches = candidates.filter(
@@ -298,6 +311,11 @@ export async function searchRestaurants(
       allowed(textMatches),
     );
   }
+  // The two offers below ignore the number filters and the stated limit, and say so.
+  const withoutLimits =
+    filtersSet.length > 0 || constraints.maxTotal !== null
+      ? ` Not limited by: ${[...filtersSet, ...(constraints.maxTotal !== null ? ['max_total'] : [])].join(', ')}.`
+      : '';
   // (b) Other dishes of the same cuisines.
   const anyWord = candidates.filter(
     (candidate) => inCuisine(candidate) && queryWords.some((word) => wordFits(word, candidate.words)),
@@ -311,7 +329,7 @@ export async function searchRestaurants(
   ) {
     offer(
       'cuisine',
-      `Other dishes from the same cuisine: ${[...cuisines].sort().join(', ')}.`,
+      `Other dishes from the same cuisine: ${[...cuisines].sort().join(', ')}.${withoutLimits}`,
       allowed(candidates.filter((candidate) => cuisines.has(candidate.restaurant.cuisine))),
     );
   }
@@ -325,7 +343,7 @@ export async function searchRestaurants(
   );
   offer(
     'cheapest',
-    'The lowest-priced dishes that fit the diet and allergens.',
+    `The lowest-priced dishes that fit the diet and allergens.${withoutLimits}`,
     cheapest.filter((candidate) => cheapestRestaurants.includes(candidate.restaurant.id)),
   );
 
