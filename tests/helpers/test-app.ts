@@ -14,7 +14,7 @@ import type { Tool } from '../../src/mcp/define-tool.ts';
 export const EXAMPLE_PROFILE = { diet: 'veg', allergens: [], city: 'Bengaluru', budget: 500 };
 
 /** The tools the server offers today, in the order it lists them. The contract ends at eight. */
-export const TOOLS_SO_FAR = ['get_menu', 'add_to_cart', 'view_cart'];
+export const TOOLS_SO_FAR = ['search_restaurants', 'get_menu', 'add_to_cart', 'view_cart'];
 
 /** A JSON result read loosely; used only inside test assertions. */
 // biome-ignore lint/suspicious/noExplicitAny: assertions reach deep into JSON whose shape the test itself checks

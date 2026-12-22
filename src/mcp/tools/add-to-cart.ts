@@ -3,19 +3,7 @@ import * as z from 'zod';
 import { addToCart } from '../../cart/cart-service.ts';
 import { constraintAliases, constraintRequestFrom, constraintShape } from '../constraint-arguments.ts';
 import { defineTool } from '../define-tool.ts';
-
-// Loose reading of simple values: "2" is 2, "true" is true. Anything else is left for
-// the schema to refuse with a clear message.
-const asNumber = (value: unknown) =>
-  typeof value === 'string' && /^\s*-?\d+(\.\d+)?\s*$/.test(value) ? Number(value) : value;
-const asBoolean = (value: unknown) => {
-  if (typeof value !== 'string') return value;
-  const text = value.trim().toLowerCase();
-  if (text === 'true' || text === 'yes') return true;
-  if (text === 'false' || text === 'no') return false;
-  return value;
-};
-const asLowerCase = (value: unknown) => (typeof value === 'string' ? value.trim().toLowerCase() : value);
+import { asBoolean, asLowerCase, asNumber } from '../loose-values.ts';
 
 export const addToCartTool = defineTool({
   name: 'add_to_cart',

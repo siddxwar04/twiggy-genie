@@ -12,6 +12,7 @@ import type { Logger } from '../logger.ts';
 import type { Tool } from './define-tool.ts';
 import { addToCartTool } from './tools/add-to-cart.ts';
 import { getMenuTool } from './tools/get-menu.ts';
+import { searchRestaurantsTool } from './tools/search-restaurants.ts';
 import { viewCartTool } from './tools/view-cart.ts';
 
 // The single way into the MCP server: one function from a web Request to a web Response.
@@ -31,7 +32,7 @@ export interface McpEntryDeps {
   tools?: Tool[];
 }
 
-const productionTools: Tool[] = [getMenuTool, addToCartTool, viewCartTool];
+const productionTools: Tool[] = [searchRestaurantsTool, getMenuTool, addToCartTool, viewCartTool];
 
 function jsonResponse(status: number, body: unknown, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {

@@ -152,3 +152,23 @@ export function dishSummary(dish: DishRecord, eta: number) {
     eta_minutes: eta,
   };
 }
+
+// Search returns many rows to a caller that is often a language model, so its rows carry
+// only what is needed to choose; get_menu gives the full detail of one restaurant.
+
+export function restaurantBrief(restaurant: RestaurantRecord) {
+  const { open_hours: _openHours, ...brief } = restaurantSummary(restaurant);
+  return brief;
+}
+
+export function dishBrief(dish: DishRecord, eta: number) {
+  return {
+    id: dish.id,
+    name: dish.name,
+    price: dish.price,
+    veg_type: dish.vegType,
+    spice_level: dish.spiceLevel,
+    listed_allergens: dish.allergens,
+    eta_minutes: eta,
+  };
+}
