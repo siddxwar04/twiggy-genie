@@ -9,6 +9,7 @@ import { AppError, httpStatusFor, toAppError, toErrorBody } from '../errors.ts';
 import { type Logger, requestContext } from '../logger.ts';
 import type { Tool } from '../mcp/define-tool.ts';
 import { createMcpEntry } from '../mcp/entry.ts';
+import { accountRoutes } from './account-routes.ts';
 import { parseLooseBody } from './loose-body.ts';
 
 export interface AppDeps {
@@ -101,6 +102,8 @@ export function createApp(deps: AppDeps): { app: Express; close(): Promise<void>
     const token = await createEvalUser(database.db, body);
     res.status(200).json({ token });
   });
+
+  app.use('/api', accountRoutes(database.db));
 
   // The body is not parsed here: the MCP entry reads the raw request itself.
   app.all('/mcp', (req, res) => {
