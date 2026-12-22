@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import express, { type ErrorRequestHandler, type Express, type RequestHandler } from 'express';
 
+import type { ChatModel } from '../agent/model.ts';
 import { createEvalUser } from '../auth/eval-user.ts';
 import type { Database } from '../db/client.ts';
 import { AppError, httpStatusFor, toAppError, toErrorBody } from '../errors.ts';
@@ -10,6 +11,7 @@ import { type Logger, requestContext } from '../logger.ts';
 import type { Tool } from '../mcp/define-tool.ts';
 import { createMcpEntry } from '../mcp/entry.ts';
 import { accountRoutes } from './account-routes.ts';
+import { chatRoutes } from './chat-routes.ts';
 import { commerceRoutes } from './commerce-routes.ts';
 import { parseLooseBody } from './loose-body.ts';
 
@@ -22,6 +24,10 @@ export interface AppDeps {
   lifecycleSpeed?: number;
   /** The clock. Tests replace it to move time without waiting. */
   now?: () => Date;
+  /** The language model behind the chat assistant. Without one the assistant is off. */
+  model?: ChatModel | null;
+  /** Tokens all users together may use in one UTC day. */
+  dailyTokenCap?: number;
 }
 
 const CORS_HEADERS =
@@ -113,6 +119,18 @@ export function createApp(deps: AppDeps): { app: Express; close(): Promise<void>
 
   app.use('/api', accountRoutes(database.db));
   app.use('/api', commerceRoutes(database.db, settings));
+  // The chat reaches the shop through `mcp`, the same entry function that serves POST /mcp.
+  app.use(
+    '/api',
+    chatRoutes({
+      db: database.db,
+      settings,
+      mcp,
+      logger,
+      model: deps.model ?? null,
+      dailyTokenCap: deps.dailyTokenCap ?? 3_000_000,
+    }),
+  );
 
   // The body is not parsed here: the MCP entry reads the raw request itself.
   app.all('/mcp', (req, res) => {

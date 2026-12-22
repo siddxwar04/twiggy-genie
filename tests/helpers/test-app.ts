@@ -5,6 +5,7 @@ import { Writable } from 'node:stream';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import pg from 'pg';
 
+import type { ChatModel } from '../../src/agent/model.ts';
 import { type Database, openDatabase } from '../../src/db/client.ts';
 import { createApp } from '../../src/http/app.ts';
 import { createLogger } from '../../src/logger.ts';
@@ -75,7 +76,13 @@ export async function openTestDatabase(): Promise<Database> {
 
 /** Starts the real Express app on a random local port, backed by a fresh database. */
 export async function startTestApp(
-  options: { tools?: Tool[]; now?: () => Date; lifecycleSpeed?: number } = {},
+  options: {
+    tools?: Tool[];
+    now?: () => Date;
+    lifecycleSpeed?: number;
+    model?: ChatModel | null;
+    dailyTokenCap?: number;
+  } = {},
 ): Promise<TestApp> {
   const database = await openTestDatabase();
   const logLines: string[] = [];
@@ -91,6 +98,8 @@ export async function startTestApp(
     tools: options.tools,
     now: options.now,
     lifecycleSpeed: options.lifecycleSpeed,
+    model: options.model,
+    dailyTokenCap: options.dailyTokenCap,
   });
   const listener = app.listen(0, '127.0.0.1');
   await new Promise((resolve) => listener.once('listening', resolve));

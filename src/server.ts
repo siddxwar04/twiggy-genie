@@ -1,3 +1,4 @@
+import { createOpenAiModel } from './agent/openai-model.ts';
 import { loadConfig } from './config.ts';
 import { openDatabase } from './db/client.ts';
 import { createApp } from './http/app.ts';
@@ -14,14 +15,26 @@ const database = openDatabase({
 // Pending migrations are applied before the port opens, so a request never meets an old schema.
 await database.migrate();
 
-const { app, close } = createApp({ database, logger, lifecycleSpeed: config.lifecycleSpeed });
+const model = config.openAiApiKey
+  ? createOpenAiModel({ apiKey: config.openAiApiKey, model: config.llmModel })
+  : null;
+const { app, close } = createApp({
+  database,
+  logger,
+  lifecycleSpeed: config.lifecycleSpeed,
+  model,
+  dailyTokenCap: config.llmDailyTokenCap,
+});
 const listener = app.listen(config.port, config.host, (error?: Error) => {
   // Express calls this with an error when the port cannot be opened (for example, already in use).
   if (error) {
     logger.fatal({ err: error }, 'could not start listening');
     process.exit(1);
   }
-  logger.info({ host: config.host, port: config.port, database: database.driver }, 'server listening');
+  logger.info(
+    { host: config.host, port: config.port, database: database.driver, assistant: model?.name ?? 'off' },
+    'server listening',
+  );
 });
 
 let stopping = false;

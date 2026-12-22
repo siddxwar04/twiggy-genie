@@ -13,6 +13,14 @@ const envSchema = z.object({
   PGLITE_DIR: z.preprocess(emptyToUndefined, z.string().default('./pgdata')),
   // 1 is real time. A larger number makes orders move through their stages faster (for demonstrations).
   LIFECYCLE_SPEED: z.preprocess(emptyToUndefined, z.coerce.number().min(1).max(10_000).default(1)),
+  // The chat assistant. Without a key the assistant is off; everything else works.
+  OPENAI_API_KEY: z.preprocess(emptyToUndefined, z.string().optional()),
+  LLM_MODEL: z.preprocess(emptyToUndefined, z.string().default('gpt-6-luna')),
+  // Tokens all users together may use in one UTC day.
+  LLM_DAILY_TOKEN_CAP: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().min(0).max(1_000_000_000).default(3_000_000),
+  ),
   LOG_LEVEL: z.preprocess(
     emptyToUndefined,
     z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
@@ -27,6 +35,9 @@ export interface Config {
   pgliteDir: string;
   logLevel: string;
   lifecycleSpeed: number;
+  openAiApiKey: string | undefined;
+  llmModel: string;
+  llmDailyTokenCap: number;
 }
 
 /** Reads and validates the environment once, at start-up. A bad value stops the process. */
@@ -45,5 +56,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     pgliteDir: parsed.PGLITE_DIR,
     logLevel: parsed.LOG_LEVEL,
     lifecycleSpeed: parsed.LIFECYCLE_SPEED,
+    openAiApiKey: parsed.OPENAI_API_KEY,
+    llmModel: parsed.LLM_MODEL,
+    llmDailyTokenCap: parsed.LLM_DAILY_TOKEN_CAP,
   };
 }
