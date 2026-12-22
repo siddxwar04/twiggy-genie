@@ -115,7 +115,8 @@ export function accountRoutes(db: Db): Router {
         nextStep: 'Send a JSON body with at least one of: address, city, diet, allergens, budget.',
       });
     }
-    res.json({ ok: true, profile: await updateProfile(db, currentUser(res), changes) });
+    const { profile, removedFromCart } = await updateProfile(db, currentUser(res), changes);
+    res.json({ ok: true, profile, removed_from_cart: removedFromCart });
   });
 
   return router;

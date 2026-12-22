@@ -10,6 +10,7 @@ import { type AuthUser, authenticate, parseBearer } from '../auth/tokens.ts';
 import type { Db } from '../db/client.ts';
 import type { Logger } from '../logger.ts';
 import type { Tool } from './define-tool.ts';
+import { addToCartTool } from './tools/add-to-cart.ts';
 import { getMenuTool } from './tools/get-menu.ts';
 import { viewCartTool } from './tools/view-cart.ts';
 
@@ -30,7 +31,7 @@ export interface McpEntryDeps {
   tools?: Tool[];
 }
 
-const productionTools: Tool[] = [getMenuTool, viewCartTool];
+const productionTools: Tool[] = [getMenuTool, addToCartTool, viewCartTool];
 
 function jsonResponse(status: number, body: unknown, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {

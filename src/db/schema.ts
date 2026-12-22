@@ -6,6 +6,7 @@ import {
   index,
   integer,
   pgTable,
+  primaryKey,
   text,
   timestamp,
 } from 'drizzle-orm/pg-core';
@@ -163,6 +164,32 @@ export const carts = pgTable(
     check(
       'carts_stated_max_total_check',
       sql`${table.statedMaxTotal} is null or ${table.statedMaxTotal} > 0`,
+    ),
+  ],
+);
+
+// A cart holds at most this many of one dish. The same number is checked in the cart service,
+// which answers with a clear error before the database would refuse.
+export const MAX_LINE_QUANTITY = 100;
+
+export const cartItems = pgTable(
+  'cart_items',
+  {
+    cartId: text('cart_id')
+      .notNull()
+      .references(() => carts.id, { onDelete: 'cascade' }),
+    dishId: text('dish_id')
+      .notNull()
+      .references(() => dishes.id),
+    quantity: integer('quantity').notNull(),
+    addedAt: timestamp('added_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    // One line per dish: adding the same dish again changes the quantity of that line.
+    primaryKey({ columns: [table.cartId, table.dishId] }),
+    check(
+      'cart_items_quantity_check',
+      sql`${table.quantity} between 1 and ${sql.raw(String(MAX_LINE_QUANTITY))}`,
     ),
   ],
 );

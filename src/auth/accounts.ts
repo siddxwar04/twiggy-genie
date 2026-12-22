@@ -1,7 +1,7 @@
-import { and, eq, lt, sql } from 'drizzle-orm';
-
+import { and, eq, lt } from 'drizzle-orm';
+import { cartAfterProfileChange, type RemovedItem } from '../cart/cart-service.ts';
 import type { Db } from '../db/client.ts';
-import { authTokens, carts, users } from '../db/schema.ts';
+import { authTokens, users } from '../db/schema.ts';
 import { AppError } from '../errors.ts';
 import { newId } from '../ids.ts';
 import type { Allergen, City, Diet } from '../policy/vocabulary.ts';
@@ -126,14 +126,19 @@ export async function getProfile(db: Db, user: AuthUser): Promise<Profile> {
 /**
  * Changes the profile of the calling user.
  *
- * The cart version is bumped in the same transaction: an order preview made under the
- * old diet, allergens or budget must not be usable after they change.
+ * The cart is brought into line in the same transaction: its version rises, so an order
+ * preview made under the old diet, allergens or budget stops being usable, and lines the
+ * new profile does not allow are removed and reported.
  * A new allergen list replaces any untracked names. The notes about what was assumed
  * when the profile was first read are cleared only when the caller states both safety
  * fields, diet and allergens; a change of address must not make that warning disappear.
  */
-export async function updateProfile(db: Db, user: AuthUser, changes: ProfileChanges): Promise<Profile> {
-  await db.transaction(async (tx) => {
+export async function updateProfile(
+  db: Db,
+  user: AuthUser,
+  changes: ProfileChanges,
+): Promise<{ profile: Profile; removedFromCart: RemovedItem[] }> {
+  return db.transaction(async (tx) => {
     await tx
       .update(users)
       .set({
@@ -142,10 +147,8 @@ export async function updateProfile(db: Db, user: AuthUser, changes: ProfileChan
         ...(changes.diet && changes.allergens ? { profileNotes: null } : {}),
       })
       .where(eq(users.id, user.id));
-    await tx
-      .update(carts)
-      .set({ version: sql`${carts.version} + 1`, updatedAt: new Date() })
-      .where(eq(carts.userId, user.id));
+    const profile = await getProfile(tx, user);
+    const removedFromCart = await cartAfterProfileChange(tx, user.id, profile);
+    return { profile, removedFromCart };
   });
-  return getProfile(db, user);
 }

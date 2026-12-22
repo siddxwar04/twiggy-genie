@@ -127,7 +127,9 @@ export function tightenExtras(
   current: CartExtras,
   requested: RequestedConstraints,
 ): { extras: CartExtras; changed: boolean } {
-  const diet = requested.diet ? stricterDiet(requested.diet, current.stricterDiet) : current.stricterDiet;
+  // "nonveg" restricts nothing, so asking for it is asking for no extra limit at all.
+  const asked = requested.diet && requested.diet !== 'nonveg' ? requested.diet : null;
+  const diet = asked ? stricterDiet(asked, current.stricterDiet) : current.stricterDiet;
   const extras: CartExtras = {
     stricterDiet: diet,
     extraAllergens: unionOfAllergens(current.extraAllergens, requested.excludeAllergens ?? []),

@@ -173,7 +173,9 @@ describe('invariant 4: tightenExtras only tightens', () => {
                 });
 
                 const rank = (diet: Diet | null) => (diet ? DIET_STRICTNESS[diet] : -1);
-                expect(rank(extras.stricterDiet)).toBe(Math.max(rank(storedDiet), rank(askedDiet)));
+                // Asking for "nonveg" asks for no restriction, so it is never stored.
+                const asked = askedDiet === 'nonveg' ? null : askedDiet;
+                expect(rank(extras.stricterDiet)).toBe(Math.max(rank(storedDiet), rank(asked)));
                 for (const allergen of [...storedAllergens, ...askedAllergens]) {
                   expect(extras.extraAllergens).toContain(allergen);
                 }
