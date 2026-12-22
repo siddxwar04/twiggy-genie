@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { hashPassword, verifyPassword } from '../src/auth/passwords.ts';
 import { hashToken } from '../src/auth/tokens.ts';
 import { authTokens, users } from '../src/db/schema.ts';
+import { isEmailAddress } from '../src/http/account-routes.ts';
 import { callToolRaw, type Json, rpc, startTestApp, type TestApp } from './helpers/test-app.ts';
 
 let app: TestApp;
@@ -129,6 +130,53 @@ describe('POST /api/auth/register', () => {
     expect(body.error.details.problems.map((problem: { field: string }) => problem.field)).toContain(field);
   });
 
+  it.each([
+    ['a trailing dot', 'person@example.test.'],
+    ['two dots together', 'person@example..test'],
+    ['two @ signs', 'a@b@example.test'],
+    ['a space inside', 'per son@example.test'],
+    ['a NUL character', 'per\u0000son@example.test'],
+    ['an invisible character', 'person\u200b@example.test'],
+    ['a letter outside ASCII', 'pers\u00f6n@example.test'],
+    ['more than 254 characters', `${'a'.repeat(250)}@example.test`],
+  ])('refuses an email with %s', async (_label, email) => {
+    const { status, body } = await api('POST', '/auth/register', { body: { email, password: PASSWORD } });
+    expect(status).toBe(400);
+    expect(body.error.details.problems[0].field).toBe('email');
+  });
+
+  it('rejects a long hostile value at once, without running the pattern on it', () => {
+    // The earlier pattern needed seconds for a value like this one.
+    const hostile = `a@${'.'.repeat(200_000)}@`;
+    const started = performance.now();
+    expect(isEmailAddress(hostile)).toBe(false);
+    expect(isEmailAddress(`a@${'.'.repeat(240)}@`)).toBe(false);
+    expect(performance.now() - started).toBeLessThan(50);
+    expect(isEmailAddress('person@example.test')).toBe(true);
+  });
+
+  it('refuses a body larger than a login form could need, before validating it', async () => {
+    const { status, body } = await api('POST', '/auth/login', {
+      body: { email: 'a@example.test', password: 'x'.repeat(8000) },
+    });
+    expect(status).toBe(400);
+    expect(body.error.message).toBe('The request body could not be read.');
+  });
+
+  it('creates exactly one account when the same email registers several times at once', async () => {
+    const email = newEmail();
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () => api('POST', '/auth/register', { body: { email, password: PASSWORD } })),
+    );
+    expect(results.map((result) => result.status).sort()).toEqual([201, 400, 400, 400, 400]);
+    expect(await app.database.db.select().from(users).where(eq(users.email, email))).toHaveLength(1);
+  });
+
+  it('stores each allergen once and a blank address as none', async () => {
+    const { profile } = await register({ allergens: ['soy', 'dairy', 'soy', 'dairy'], address: '   ' });
+    expect(profile).toMatchObject({ allergens: ['dairy', 'soy'], address: null });
+  });
+
   it('invariant 15: never echoes a rejected password', async () => {
     const response = await fetch(`${app.baseUrl}/api/auth/register`, {
       method: 'POST',
@@ -186,6 +234,35 @@ describe('POST /api/auth/login', () => {
     expect(unknownEmail.status).toBe(401);
     expect(unknownEmail.body).toEqual(wrongPassword.body);
     expect(wrongPassword.body.error.code).toBe('UNAUTHENTICATED');
+  });
+
+  it('does the hashing work for an unknown email too, so timing does not reveal which emails exist', async () => {
+    const { email } = await register();
+    const timed = async (body: unknown) => {
+      const started = performance.now();
+      await api('POST', '/auth/login', { body });
+      return performance.now() - started;
+    };
+    await timed({ email: newEmail(), password: PASSWORD }); // the first call also creates the dummy hash
+    const wrongPassword = await timed({ email, password: 'wrong password 1' });
+    const unknownEmail = await timed({ email: newEmail(), password: PASSWORD });
+    // Without the dummy hash an unknown email answers in a few milliseconds.
+    expect(unknownEmail).toBeGreaterThan(wrongPassword * 0.4);
+  });
+
+  it('removes the expired tokens of the user who logs in', async () => {
+    const { email, token } = await register();
+    await app.database.db
+      .update(authTokens)
+      .set({ expiresAt: new Date(Date.now() - 1000) })
+      .where(eq(authTokens.tokenHash, hashToken(token)));
+    await api('POST', '/auth/login', { body: { email, password: PASSWORD } });
+    const [user] = await app.database.db.select().from(users).where(eq(users.email, email));
+    const rows = await app.database.db
+      .select()
+      .from(authTokens)
+      .where(eq(authTokens.userId, user?.id ?? ''));
+    expect(rows).toHaveLength(1);
   });
 
   it('finds no account for an evaluation user: it has no email and no password', async () => {
@@ -290,6 +367,48 @@ describe('/api/profile', () => {
     expect(mine).toMatchObject({ diet: 'veg', email: attacker.email });
     const [attackerRow] = await app.database.db.select().from(users).where(eq(users.email, attacker.email));
     expect(attackerRow?.kind).toBe('web');
+  });
+
+  it('refuses a change that changes nothing, including a body sent with the wrong content type', async () => {
+    const { token } = await register({ diet: 'jain' });
+    const before = (await callToolRaw(app.baseUrl, token, 'view_cart')).structuredContent.cart_version;
+
+    const empty = await api('PATCH', '/profile', { token, body: {} });
+    const asText = await fetch(`${app.baseUrl}/api/profile`, {
+      method: 'PATCH',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'text/plain' },
+      body: JSON.stringify({ diet: 'nonveg' }),
+    });
+
+    expect(empty.status).toBe(400);
+    expect(asText.status).toBe(400);
+    const after = await callToolRaw(app.baseUrl, token, 'view_cart');
+    expect(after.structuredContent.cart_version).toBe(before);
+    expect(after.structuredContent.profile.diet).toBe('jain');
+  });
+
+  it('keeps the note about an assumed profile until both diet and allergens are stated', async () => {
+    const token = await app.mintToken({ diet: 'vegan', allergens: [] });
+    const codes = async () =>
+      (await callToolRaw(app.baseUrl, token, 'view_cart')).structuredContent.warnings.map(
+        (w: Json) => w.code,
+      );
+    expect(await codes()).toEqual(['PROFILE_ADJUSTED']);
+
+    await api('PATCH', '/profile', { token, body: { address: '12 Test Street' } });
+    expect(await codes()).toEqual(['PROFILE_ADJUSTED']);
+    await api('PATCH', '/profile', { token, body: { diet: 'veg' } });
+    expect(await codes()).toEqual(['PROFILE_ADJUSTED']);
+
+    await api('PATCH', '/profile', { token, body: { diet: 'veg', allergens: ['dairy', 'egg'] } });
+    expect(await codes()).toEqual([]);
+  });
+
+  it('refuses control characters in an address', async () => {
+    const { token } = await register();
+    const { status, body } = await api('PATCH', '/profile', { token, body: { address: 'x\u0000y' } });
+    expect(status).toBe(400);
+    expect(body.error.details.problems[0].field).toBe('address');
   });
 
   it('replaces untracked allergens and assumptions once the user states the profile exactly', async () => {

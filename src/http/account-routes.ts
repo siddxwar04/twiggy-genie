@@ -11,23 +11,39 @@ import { ALLERGENS, CITIES, DIETS } from '../policy/vocabulary.ts';
 // hands typed values to the account service. No rule about who may do what lives here
 // except "you must be logged in".
 
+// Plain ASCII only: one spelling per address, and nothing invisible or unstorable (control
+// characters, look-alike letters). Each part of the pattern can match in only one way, so
+// checking it takes time proportional to the length even for hostile input.
+const EMAIL_PATTERN = /^[!-?A-~]+@[a-z0-9-]+(\.[a-z0-9-]+)+$/;
+const MAX_EMAIL_LENGTH = 254;
+
+/** The length is always tested first, so the pattern never runs on a long hostile value. */
+export function isEmailAddress(value: string): boolean {
+  return value.length <= MAX_EMAIL_LENGTH && EMAIL_PATTERN.test(value);
+}
+
 const credentialsSchema = z.object({
-  email: z
-    .string()
-    .trim()
-    .toLowerCase()
-    .max(254)
-    .regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/, 'must be an email address'),
+  email: z.string().trim().toLowerCase().refine(isEmailAddress, 'must be an email address'),
   // Long enough to resist guessing; capped so that hashing a huge value cannot be used to waste CPU.
   password: z.string().min(8).max(200),
 });
 
 // Unlike the evaluation endpoint, a web form sends exact values, so these are strict.
 const profileSchema = z.object({
-  address: z.string().trim().max(200).nullable(),
+  address: z
+    .string()
+    .trim()
+    .max(200)
+    .regex(/^\P{Cc}*$/u, 'must not contain control characters')
+    .transform((value) => (value === '' ? null : value))
+    .nullable(),
   city: z.enum(CITIES).nullable(),
   diet: z.enum(DIETS),
-  allergens: z.array(z.enum(ALLERGENS)).max(ALLERGENS.length),
+  allergens: z
+    .array(z.enum(ALLERGENS))
+    .max(20)
+    // Each allergen once, in the vocabulary's order.
+    .transform((list) => ALLERGENS.filter((allergen) => list.includes(allergen))),
   budget: z.number().int().min(1).max(10_000_000).nullable(),
 });
 
@@ -69,7 +85,7 @@ export function requireUser(db: Db): RequestHandler {
 
 export function accountRoutes(db: Db): Router {
   const router = Router();
-  const json = express.json({ limit: '32kb' });
+  const json = express.json({ limit: '4kb' });
   const signedIn = requireUser(db);
 
   router.post('/auth/register', json, async (req, res) => {
@@ -93,6 +109,12 @@ export function accountRoutes(db: Db): Router {
 
   router.patch('/profile', signedIn, json, async (req, res) => {
     const changes = parse(profileChangesSchema, req.body);
+    if (Object.keys(changes).length === 0) {
+      // Also what a body sent without "Content-Type: application/json" looks like.
+      throw new AppError('VALIDATION_ERROR', 'The request changes nothing.', {
+        nextStep: 'Send a JSON body with at least one of: address, city, diet, allergens, budget.',
+      });
+    }
     res.json({ ok: true, profile: await updateProfile(db, currentUser(res), changes) });
   });
 

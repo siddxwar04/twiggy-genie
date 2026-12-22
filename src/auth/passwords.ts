@@ -57,6 +57,11 @@ let dummyHash: Promise<string> | undefined;
  */
 export async function verifyAgainstNothing(password: string): Promise<false> {
   dummyHash ??= hashPassword(randomBytes(16).toString('hex'));
-  await verifyPassword(password, await dummyHash);
+  try {
+    await verifyPassword(password, await dummyHash);
+  } catch {
+    // A failed hash must not be remembered, or every later call would fail the same way.
+    dummyHash = undefined;
+  }
   return false;
 }

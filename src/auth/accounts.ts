@@ -1,4 +1,4 @@
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, lt, sql } from 'drizzle-orm';
 
 import type { Db } from '../db/client.ts';
 import { authTokens, carts, users } from '../db/schema.ts';
@@ -94,6 +94,10 @@ export async function logIn(db: Db, input: Credentials): Promise<{ token: string
   if (!user || !passwordMatches) {
     throw new AppError('UNAUTHENTICATED', 'The email or password is incorrect.');
   }
+  // Housekeeping: this user's expired tokens are useless, so they do not pile up.
+  await db
+    .delete(authTokens)
+    .where(and(eq(authTokens.userId, user.id), lt(authTokens.expiresAt, new Date())));
   return { token: await issueToken(db, user.id, 'web') };
 }
 
@@ -124,8 +128,9 @@ export async function getProfile(db: Db, user: AuthUser): Promise<Profile> {
  *
  * The cart version is bumped in the same transaction: an order preview made under the
  * old diet, allergens or budget must not be usable after they change.
- * The profile is now exactly what the user chose, so the notes about what was once
- * assumed are cleared, and a new allergen list replaces any untracked names.
+ * A new allergen list replaces any untracked names. The notes about what was assumed
+ * when the profile was first read are cleared only when the caller states both safety
+ * fields, diet and allergens; a change of address must not make that warning disappear.
  */
 export async function updateProfile(db: Db, user: AuthUser, changes: ProfileChanges): Promise<Profile> {
   await db.transaction(async (tx) => {
@@ -133,8 +138,8 @@ export async function updateProfile(db: Db, user: AuthUser, changes: ProfileChan
       .update(users)
       .set({
         ...changes,
-        profileNotes: null,
         ...(changes.allergens ? { unknownAllergens: [] } : {}),
+        ...(changes.diet && changes.allergens ? { profileNotes: null } : {}),
       })
       .where(eq(users.id, user.id));
     await tx
