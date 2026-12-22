@@ -47,6 +47,9 @@ jobs:
       - name: Type check
         run: npm run typecheck
 
+      - name: Build the web app
+        run: npm run build
+
       - name: Tests on embedded Postgres (PGlite)
         run: npm test
 
