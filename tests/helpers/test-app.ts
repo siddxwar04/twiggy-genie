@@ -13,8 +13,17 @@ import type { Tool } from '../../src/mcp/define-tool.ts';
 /** The profile used in the competition's own example request. */
 export const EXAMPLE_PROFILE = { diet: 'veg', allergens: [], city: 'Bengaluru', budget: 500 };
 
-/** The tools the server offers today, in the order it lists them. The contract ends at eight. */
-export const TOOLS_SO_FAR = ['search_restaurants', 'get_menu', 'add_to_cart', 'view_cart'];
+/** The eight tools of the contract, in the order the server lists them. */
+export const TOOLS_SO_FAR = [
+  'search_restaurants',
+  'get_menu',
+  'add_to_cart',
+  'view_cart',
+  'preview_order',
+  'place_order',
+  'track_order',
+  'cancel_order',
+];
 
 /** A JSON result read loosely; used only inside test assertions. */
 // biome-ignore lint/suspicious/noExplicitAny: assertions reach deep into JSON whose shape the test itself checks
@@ -65,7 +74,9 @@ export async function openTestDatabase(): Promise<Database> {
 }
 
 /** Starts the real Express app on a random local port, backed by a fresh database. */
-export async function startTestApp(options: { tools?: Tool[] } = {}): Promise<TestApp> {
+export async function startTestApp(
+  options: { tools?: Tool[]; now?: () => Date; lifecycleSpeed?: number } = {},
+): Promise<TestApp> {
   const database = await openTestDatabase();
   const logLines: string[] = [];
   const sink = new Writable({
@@ -74,7 +85,13 @@ export async function startTestApp(options: { tools?: Tool[] } = {}): Promise<Te
       done();
     },
   });
-  const { app, close } = createApp({ database, logger: createLogger('info', sink), tools: options.tools });
+  const { app, close } = createApp({
+    database,
+    logger: createLogger('info', sink),
+    tools: options.tools,
+    now: options.now,
+    lifecycleSpeed: options.lifecycleSpeed,
+  });
   const listener = app.listen(0, '127.0.0.1');
   await new Promise((resolve) => listener.once('listening', resolve));
   const baseUrl = `http://127.0.0.1:${(listener.address() as AddressInfo).port}`;

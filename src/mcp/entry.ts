@@ -11,8 +11,12 @@ import type { Db } from '../db/client.ts';
 import type { Logger } from '../logger.ts';
 import type { Tool } from './define-tool.ts';
 import { addToCartTool } from './tools/add-to-cart.ts';
+import { cancelOrderTool } from './tools/cancel-order.ts';
 import { getMenuTool } from './tools/get-menu.ts';
+import { placeOrderTool } from './tools/place-order.ts';
+import { previewOrderTool } from './tools/preview-order.ts';
 import { searchRestaurantsTool } from './tools/search-restaurants.ts';
+import { trackOrderTool } from './tools/track-order.ts';
 import { viewCartTool } from './tools/view-cart.ts';
 
 // The single way into the MCP server: one function from a web Request to a web Response.
@@ -30,9 +34,21 @@ export interface McpEntryDeps {
   logger: Logger;
   /** Replaced in tests that exercise the tool wrapper with a probe tool. */
   tools?: Tool[];
+  lifecycleSpeed?: number;
+  now?: () => Date;
 }
 
-const productionTools: Tool[] = [searchRestaurantsTool, getMenuTool, addToCartTool, viewCartTool];
+// Exactly eight tools, in the order a first order uses them.
+const productionTools: Tool[] = [
+  searchRestaurantsTool,
+  getMenuTool,
+  addToCartTool,
+  viewCartTool,
+  previewOrderTool,
+  placeOrderTool,
+  trackOrderTool,
+  cancelOrderTool,
+];
 
 function jsonResponse(status: number, body: unknown, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -106,13 +122,14 @@ async function normaliseRequest(incoming: Request, parsedBody: unknown): Promise
 
 export function createMcpEntry(deps: McpEntryDeps): McpEntry {
   const tools = deps.tools ?? productionTools;
+  const settings = { lifecycleSpeed: deps.lifecycleSpeed ?? 1, now: deps.now ?? (() => new Date()) };
 
   /** Runs once per request: a fresh server whose tools are bound to the authenticated caller. */
   function buildServer(context: McpRequestContext): McpServer {
     const user = context.authInfo?.extra?.user as AuthUser | undefined;
     if (!user) throw new Error('MCP server built without an authenticated user');
     const server = new McpServer({ name: 'twiggy-genie', version: '0.1.0' });
-    for (const tool of tools) tool.register(server, { user, db: deps.db, logger: deps.logger });
+    for (const tool of tools) tool.register(server, { user, db: deps.db, logger: deps.logger, settings });
     return server;
   }
 

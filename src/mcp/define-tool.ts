@@ -6,6 +6,7 @@ import type { Db } from '../db/client.ts';
 import { failureBody, successBody } from '../envelope.ts';
 import { AppError, toAppError } from '../errors.ts';
 import type { Logger } from '../logger.ts';
+import type { OrderSettings } from '../policy/lifecycle.ts';
 
 // One wrapper for every tool, so all eight behave the same way at the edges:
 //   - aliases are accepted, numeric strings are coerced, unknown arguments are ignored and echoed;
@@ -17,6 +18,8 @@ export interface ToolContext {
   user: AuthUser;
   db: Db;
   logger: Logger;
+  /** The clock and the lifecycle speed, for the tools that deal with time. */
+  settings: OrderSettings;
 }
 
 export interface ToolSpec<Shape extends z.ZodRawShape> {

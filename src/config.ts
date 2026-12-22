@@ -11,6 +11,8 @@ const envSchema = z.object({
   HOST: z.preprocess(emptyToUndefined, z.string().optional()),
   DATABASE_URL: z.preprocess(emptyToUndefined, z.string().optional()),
   PGLITE_DIR: z.preprocess(emptyToUndefined, z.string().default('./pgdata')),
+  // 1 is real time. A larger number makes orders move through their stages faster (for demonstrations).
+  LIFECYCLE_SPEED: z.preprocess(emptyToUndefined, z.coerce.number().min(1).max(10_000).default(1)),
   LOG_LEVEL: z.preprocess(
     emptyToUndefined,
     z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
@@ -24,6 +26,7 @@ export interface Config {
   databaseUrl: string | undefined;
   pgliteDir: string;
   logLevel: string;
+  lifecycleSpeed: number;
 }
 
 /** Reads and validates the environment once, at start-up. A bad value stops the process. */
@@ -41,5 +44,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     databaseUrl: parsed.DATABASE_URL,
     pgliteDir: parsed.PGLITE_DIR,
     logLevel: parsed.LOG_LEVEL,
+    lifecycleSpeed: parsed.LIFECYCLE_SPEED,
   };
 }

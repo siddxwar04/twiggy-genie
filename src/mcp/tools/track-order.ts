@@ -1,0 +1,20 @@
+import * as z from 'zod';
+
+import { trackOrder } from '../../orders/order-service.ts';
+import { defineTool } from '../define-tool.ts';
+
+export const trackOrderTool = defineTool({
+  name: 'track_order',
+  title: 'Track an order',
+  description:
+    'Returns the current status of one of the caller’s orders (PLACED, ACCEPTED, PREPARING, OUT_FOR_DELIVERY, ' +
+    'DELIVERED or CANCELLED), the stages reached so far with their times in UTC, the items and total as ordered, ' +
+    'the estimated minutes remaining, and whether it can still be cancelled.',
+  input: z.object({
+    order_id: z.string().max(80).optional().describe('The order_id returned by place_order.'),
+  }),
+  required: ['order_id'],
+  aliases: { id: 'order_id', order: 'order_id', orderId: 'order_id' },
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  run: (args, { db, user, settings }) => trackOrder(db, user, args.order_id ?? '', settings),
+});

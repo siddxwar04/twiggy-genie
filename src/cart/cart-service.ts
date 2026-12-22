@@ -1,4 +1,4 @@
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 
 import type { AuthUser } from '../auth/tokens.ts';
 import type { Db } from '../db/client.ts';
@@ -61,7 +61,7 @@ export interface CartView {
   warnings: Warning[];
 }
 
-type CartRow = typeof carts.$inferSelect;
+export type CartRow = typeof carts.$inferSelect;
 
 /**
  * Every user has exactly one cart row. It is created the first time it is needed;
@@ -75,7 +75,7 @@ async function ensureCart(db: Db, userId: string): Promise<void> {
 }
 
 /** Locks the user's cart row until the surrounding transaction ends. */
-async function lockCart(tx: Db, userId: string): Promise<CartRow> {
+export async function lockCart(tx: Db, userId: string): Promise<CartRow> {
   await ensureCart(tx, userId);
   const rows = await tx.select().from(carts).where(eq(carts.userId, userId)).for('update');
   const cart = rows[0];
@@ -83,7 +83,7 @@ async function lockCart(tx: Db, userId: string): Promise<CartRow> {
   return cart;
 }
 
-function extrasOf(cart: CartRow | undefined): CartExtras {
+export function extrasOf(cart: CartRow | undefined): CartExtras {
   return {
     stricterDiet: cart?.stricterDiet ?? null,
     extraAllergens: cart?.extraAllergens ?? [],
@@ -91,7 +91,12 @@ function extrasOf(cart: CartRow | undefined): CartExtras {
   };
 }
 
-async function linesOf(db: Db, cartId: string): Promise<{ dish: DishRecord; quantity: number }[]> {
+export interface CartEntry {
+  dish: DishRecord;
+  quantity: number;
+}
+
+export async function linesOf(db: Db, cartId: string): Promise<CartEntry[]> {
   const rows = await db
     .select({ dishId: cartItems.dishId, quantity: cartItems.quantity })
     .from(cartItems)
@@ -207,18 +212,81 @@ async function removeConflictingLines(
   return removed;
 }
 
-/** Bumps the version, and forgets the restaurant once the last line is gone. */
-async function finishChange(tx: Db, cart: CartRow, restaurantId: string | null): Promise<void> {
+/**
+ * Raises the version, and forgets the restaurant once the last line is gone.
+ * The caller holds the lock on this cart row, so the new version is simply the old one plus one.
+ */
+export async function finishChange(tx: Db, cart: CartRow, restaurantId: string | null): Promise<number> {
   const [line] = await tx
     .select({ dishId: cartItems.dishId })
     .from(cartItems)
     .where(eq(cartItems.cartId, cart.id))
     .limit(1);
+  const version = cart.version + 1;
+  await tx
+    .update(carts)
+    .set({ version, restaurantId: line ? restaurantId : null, updatedAt: new Date() })
+    .where(eq(carts.id, cart.id));
+  return version;
+}
+
+/**
+ * Stores the constraints a call states on the locked cart, and removes the lines they no
+ * longer allow. Used by every tool that takes constraint arguments, before it does
+ * anything else. Returns the limits now in force.
+ */
+export async function storeRequestedConstraints(
+  tx: Db,
+  cart: CartRow,
+  user: AuthUser,
+  request: ConstraintRequest,
+): Promise<{
+  constraints: Constraints;
+  changed: boolean;
+  removed: RemovedItem[];
+  untracked: AppError | null;
+}> {
+  const tightened = tightenExtras(extrasOf(cart), request.requested);
+  const constraints = effectiveConstraints(user, tightened.extras);
+  let removed: RemovedItem[] = [];
+  if (tightened.changed) {
+    await tx
+      .update(carts)
+      .set({
+        stricterDiet: tightened.extras.stricterDiet,
+        extraAllergens: [...tightened.extras.extraAllergens],
+        statedMaxTotal: tightened.extras.statedMaxTotal,
+      })
+      .where(eq(carts.id, cart.id));
+    removed = await removeConflictingLines(tx, cart.id, constraints);
+  }
+  // An allergen that cannot be checked must stop the call; going on would look like a check.
+  const untracked =
+    request.untrackedAllergens.length > 0
+      ? new AppError(
+          'ALLERGEN_NOT_TRACKED',
+          'The call names an allergen that the catalogue does not track.',
+          {
+            details: { untracked_allergens: request.untrackedAllergens, tracked_allergens: [...ALLERGENS] },
+            nextStep:
+              'Tell the user that dishes cannot be checked for this allergen. Continue without it only if the user accepts that.',
+          },
+        )
+      : null;
+  return { constraints, changed: tightened.changed, removed, untracked };
+}
+
+/** After an order: no lines, no restaurant, no constraints, and a new version. */
+export async function emptyCartAfterOrder(tx: Db, cart: CartRow): Promise<void> {
+  await tx.delete(cartItems).where(eq(cartItems.cartId, cart.id));
   await tx
     .update(carts)
     .set({
-      version: sql`${carts.version} + 1`,
-      restaurantId: line ? restaurantId : null,
+      version: cart.version + 1,
+      restaurantId: null,
+      stricterDiet: null,
+      extraAllergens: [],
+      statedMaxTotal: null,
       updatedAt: new Date(),
     })
     .where(eq(carts.id, cart.id));
@@ -251,7 +319,7 @@ export interface AddToCartInput {
   replaceCart: boolean;
 }
 
-function refusal(dish: DishRecord, reason: OrderBlockReason): AppError {
+export function refusal(dish: DishRecord, reason: OrderBlockReason): AppError {
   switch (reason.code) {
     case 'RESTAURANT_CLOSED':
       return new AppError(
@@ -375,7 +443,7 @@ async function changeLine(
 }
 
 /** The same refusal, carrying the lines that the tightened constraints removed. */
-function withRemovedItems(error: AppError, removed: RemovedItem[]): AppError {
+export function withRemovedItems(error: AppError, removed: RemovedItem[]): AppError {
   if (removed.length === 0) return error;
   return new AppError(error.code, error.message, {
     details: error.details,
@@ -402,44 +470,14 @@ export async function addToCart(
 ): Promise<CartView> {
   const outcome = await db.transaction(async (tx) => {
     const cart = await lockCart(tx, user.id);
-
-    const tightened = tightenExtras(extrasOf(cart), request.requested);
-    const constraints = effectiveConstraints(user, tightened.extras);
-    let removed: RemovedItem[] = [];
-    if (tightened.changed) {
-      await tx
-        .update(carts)
-        .set({
-          stricterDiet: tightened.extras.stricterDiet,
-          extraAllergens: [...tightened.extras.extraAllergens],
-          statedMaxTotal: tightened.extras.statedMaxTotal,
-        })
-        .where(eq(carts.id, cart.id));
-      removed = await removeConflictingLines(tx, cart.id, constraints);
-    }
-
-    // An allergen that cannot be checked must stop the add; adding anyway would look like a check.
-    const result =
-      request.untrackedAllergens.length > 0
-        ? new AppError(
-            'ALLERGEN_NOT_TRACKED',
-            'The call names an allergen that the catalogue does not track.',
-            {
-              details: {
-                untracked_allergens: request.untrackedAllergens,
-                tracked_allergens: [...ALLERGENS],
-              },
-              nextStep:
-                'Tell the user that dishes cannot be checked for this allergen. Add the dish without it only if the user accepts that.',
-            },
-          )
-        : await changeLine(tx, cart, user, constraints, input);
+    const stored = await storeRequestedConstraints(tx, cart, user, request);
+    const result = stored.untracked ?? (await changeLine(tx, cart, user, stored.constraints, input));
 
     const failure = result instanceof AppError ? result : null;
     const change: LineChange =
       result instanceof AppError ? { changed: false, restaurantId: cart.restaurantId } : result;
-    if (tightened.changed || change.changed) await finishChange(tx, cart, change.restaurantId);
-    return { failure, removed };
+    if (stored.changed || change.changed) await finishChange(tx, cart, change.restaurantId);
+    return { failure, removed: stored.removed };
   });
 
   if (outcome.failure) throw withRemovedItems(outcome.failure, outcome.removed);

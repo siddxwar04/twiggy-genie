@@ -17,6 +17,10 @@ export interface AppDeps {
   logger: Logger;
   /** Tests may replace the MCP tool list. */
   tools?: Tool[];
+  /** How much faster than real time orders move through their stages. Default 1. */
+  lifecycleSpeed?: number;
+  /** The clock. Tests replace it to move time without waiting. */
+  now?: () => Date;
 }
 
 const CORS_HEADERS =
@@ -24,7 +28,13 @@ const CORS_HEADERS =
 
 export function createApp(deps: AppDeps): { app: Express; close(): Promise<void> } {
   const { database, logger } = deps;
-  const mcp = createMcpEntry({ db: database.db, logger, tools: deps.tools });
+  const mcp = createMcpEntry({
+    db: database.db,
+    logger,
+    tools: deps.tools,
+    lifecycleSpeed: deps.lifecycleSpeed ?? 1,
+    now: deps.now ?? (() => new Date()),
+  });
   const mcpNodeHandler = toNodeHandler(mcp, {
     onerror: (error) => logger.error({ err: error }, 'mcp adapter failed'),
   });

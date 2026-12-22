@@ -14,7 +14,7 @@ const database = openDatabase({
 // Pending migrations are applied before the port opens, so a request never meets an old schema.
 await database.migrate();
 
-const { app, close } = createApp({ database, logger });
+const { app, close } = createApp({ database, logger, lifecycleSpeed: config.lifecycleSpeed });
 const listener = app.listen(config.port, config.host, (error?: Error) => {
   // Express calls this with an error when the port cannot be opened (for example, already in use).
   if (error) {
