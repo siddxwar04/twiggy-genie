@@ -15,6 +15,8 @@ const envSchema = z.object({
   LIFECYCLE_SPEED: z.preprocess(emptyToUndefined, z.coerce.number().min(1).max(10_000).default(1)),
   // The chat assistant. Without a key the assistant is off; everything else works.
   OPENAI_API_KEY: z.preprocess(emptyToUndefined, z.string().optional()),
+  // Another server that speaks the same Chat Completions protocol may be named here.
+  OPENAI_BASE_URL: z.preprocess(emptyToUndefined, z.url().default('https://api.openai.com/v1')),
   LLM_MODEL: z.preprocess(emptyToUndefined, z.string().default('gpt-6-luna')),
   // Tokens all users together may use in one UTC day.
   LLM_DAILY_TOKEN_CAP: z.preprocess(
@@ -36,6 +38,7 @@ export interface Config {
   logLevel: string;
   lifecycleSpeed: number;
   openAiApiKey: string | undefined;
+  openAiBaseUrl: string;
   llmModel: string;
   llmDailyTokenCap: number;
 }
@@ -57,6 +60,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     logLevel: parsed.LOG_LEVEL,
     lifecycleSpeed: parsed.LIFECYCLE_SPEED,
     openAiApiKey: parsed.OPENAI_API_KEY,
+    openAiBaseUrl: parsed.OPENAI_BASE_URL,
     llmModel: parsed.LLM_MODEL,
     llmDailyTokenCap: parsed.LLM_DAILY_TOKEN_CAP,
   };

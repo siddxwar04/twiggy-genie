@@ -11,13 +11,15 @@ import {
 // It is one request and one response per model step: no streaming and no SDK, so every
 // field that goes out or comes back is visible in this file.
 
-const ENDPOINT = 'https://api.openai.com/v1/chat/completions';
+const DEFAULT_BASE_URL = 'https://api.openai.com/v1';
 /** Room for a short reply plus a few tool calls. Reasoning is off, so none is spent on it. */
 const MAX_OUTPUT_TOKENS = 1200;
 
 export interface OpenAiModelOptions {
   apiKey: string;
   model: string;
+  /** Where the API lives. Any server that speaks the same protocol can be used. */
+  baseUrl?: string;
   /** Replaced in tests, so no test ever reaches the network. */
   fetch?: typeof fetch;
 }
@@ -87,6 +89,7 @@ function readCount(value: unknown): number {
 
 export function createOpenAiModel(options: OpenAiModelOptions): ChatModel {
   const send = options.fetch ?? fetch;
+  const endpoint = `${(options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '')}/chat/completions`;
 
   return {
     name: options.model,
@@ -107,7 +110,7 @@ export function createOpenAiModel(options: OpenAiModelOptions): ChatModel {
 
       let response: Response;
       try {
-        response = await send(ENDPOINT, {
+        response = await send(endpoint, {
           method: 'POST',
           headers: { 'content-type': 'application/json', authorization: `Bearer ${options.apiKey}` },
           body: JSON.stringify(body),
