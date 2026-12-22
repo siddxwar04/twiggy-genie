@@ -63,6 +63,40 @@ const invalidConfirmation = () =>
     nextStep: 'Call preview_order to get a confirmation for the current cart.',
   });
 
+/**
+ * Why a confirmation that was found can no longer place an order: it already placed one
+ * (the answer then carries that order, so a replay finds it), or its ten minutes are over.
+ * Null when it can still be used.
+ */
+async function spentConfirmation(
+  tx: Db,
+  preview: typeof previews.$inferSelect,
+  now: Date,
+): Promise<AppError | null> {
+  if (preview.consumedAt) {
+    const [existing] = await tx.select().from(orders).where(eq(orders.previewId, preview.id)).limit(1);
+    if (!existing) throw new Error('a consumed preview has no order');
+    return new AppError(
+      'CONFIRMATION_ALREADY_USED',
+      `This confirmation already placed order ${existing.id}. No second order was created.`,
+      {
+        nextStep: 'Use track_order with the order_id in this result.',
+        recovery: {
+          order_id: existing.id,
+          status: statusAt(existing, existing.cancelledAt, now),
+          total: existing.total,
+        },
+      },
+    );
+  }
+  if (preview.expiresAt.getTime() <= now.getTime()) {
+    return new AppError('CONFIRMATION_EXPIRED', 'This confirmation has expired. No order was created.', {
+      nextStep: 'Call preview_order again and confirm the new preview with the user.',
+    });
+  }
+  return null;
+}
+
 interface CheckedCart {
   lines: CartEntry[];
   restaurant: RestaurantRecord;
@@ -333,27 +367,8 @@ export async function placeOrder(db: Db, caller: AuthUser, input: PlaceOrderInpu
       .where(and(eq(previews.id, confirmationId), eq(previews.userId, user.id)))
       .for('update');
     if (!preview) return invalidConfirmation();
-    if (preview.consumedAt) {
-      const [existing] = await tx.select().from(orders).where(eq(orders.previewId, preview.id)).limit(1);
-      if (!existing) throw new Error('a consumed preview has no order');
-      return new AppError(
-        'CONFIRMATION_ALREADY_USED',
-        `This confirmation already placed order ${existing.id}. No second order was created.`,
-        {
-          nextStep: 'Use track_order with the order_id in this result.',
-          recovery: {
-            order_id: existing.id,
-            status: statusAt(existing, existing.cancelledAt, now),
-            total: existing.total,
-          },
-        },
-      );
-    }
-    if (preview.expiresAt.getTime() <= now.getTime()) {
-      return new AppError('CONFIRMATION_EXPIRED', 'This confirmation has expired. No order was created.', {
-        nextStep: 'Call preview_order again and confirm the new preview with the user.',
-      });
-    }
+    const spent = await spentConfirmation(tx, preview, now);
+    if (spent) return spent;
 
     const lines = await linesOf(tx, cart.id);
     const stale = new AppError(
@@ -489,7 +504,8 @@ export async function cancelOrder(db: Db, user: AuthUser, orderId: string, setti
 
 /**
  * Records that a person approved this exact preview in the chat app. The order placed with
- * it copies the approval. A preview that is not the caller's, or is used or expired, is refused.
+ * it copies the approval. A preview that is not the caller's, or is used or expired, is
+ * refused and nothing is recorded.
  */
 export async function recordApproval(
   db: Db,
@@ -512,5 +528,15 @@ export async function recordApproval(
       ),
     )
     .returning({ id: previews.id });
-  if (updated.length === 0) throw invalidConfirmation();
+  if (updated.length > 0) return;
+
+  // Nothing was approved. Say why in the same words place_order uses, so a second press of
+  // the button finds the order the first press made instead of looking like a failure.
+  // Someone else's confirmation is still exactly like one that does not exist.
+  const [preview] = await db
+    .select()
+    .from(previews)
+    .where(and(eq(previews.id, confirmationId), eq(previews.userId, user.id)))
+    .limit(1);
+  throw (preview && (await spentConfirmation(db, preview, now))) || invalidConfirmation();
 }

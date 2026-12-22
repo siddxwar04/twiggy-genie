@@ -763,9 +763,17 @@ describe('invariant 12: recorded human approval', () => {
     ).rejects.toMatchObject({
       code: 'CONFIRMATION_INVALID',
     });
-    await user.place(id);
+    const order = await user.place(id);
+    // A used one answers with the order it made, so a second press of the button finds it.
     await expect(
       recordApproval(app.database.db, user.user, id, 'genie_typed', settings),
+    ).rejects.toMatchObject({
+      code: 'CONFIRMATION_ALREADY_USED',
+      recovery: { order_id: order.order_id, total: order.total },
+    });
+    // The other person learns nothing about it, used or not.
+    await expect(
+      recordApproval(app.database.db, other.user, id, 'genie_click', settings),
     ).rejects.toMatchObject({
       code: 'CONFIRMATION_INVALID',
     });
@@ -774,8 +782,10 @@ describe('invariant 12: recorded human approval', () => {
     await expect(
       recordApproval(app.database.db, late.user.user, late.id, 'genie_click', settings),
     ).rejects.toMatchObject({
-      code: 'CONFIRMATION_INVALID',
+      code: 'CONFIRMATION_EXPIRED',
     });
+    const [untouched] = await app.database.db.select().from(previews).where(eq(previews.id, late.id));
+    expect(untouched?.approvedAt).toBeNull();
   });
 });
 
