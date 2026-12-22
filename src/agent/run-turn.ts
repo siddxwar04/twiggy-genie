@@ -1,0 +1,436 @@
+import type { McpSession, ToolOutcome } from './mcp-session.ts';
+import { type ChatMessage, type ChatModel, ModelError, type ToolCall, type ToolDefinition } from './model.ts';
+import { askedLastTurn, buildMessages, type HistoryTurn } from './prompt.ts';
+import { statedLimit } from './stated-limit.ts';
+
+// One turn of the chat agent: the person's message in, a stream of events out.
+//
+// The model interprets and proposes; this code decides what it may do; a person presses the
+// button. Concretely: the model gets six tools and none of them places or cancels an order,
+// a limit stated in chat is put into the tool calls here, and the confirmation card is built
+// from the server's own preview, not from anything the model wrote.
+
+/** The only tools the model may call. `place_order` and `cancel_order` are deliberately absent. */
+export const MODEL_TOOLS: readonly string[] = [
+  'search_restaurants',
+  'get_menu',
+  'add_to_cart',
+  'view_cart',
+  'preview_order',
+  'track_order',
+];
+
+/** Tools that accept `max_total`; a stated limit is forced into every call to one of them. */
+const TOOLS_TAKING_A_LIMIT: ReadonlySet<string> = new Set([
+  'search_restaurants',
+  'get_menu',
+  'add_to_cart',
+  'preview_order',
+]);
+
+export interface TurnLimits {
+  /** Model calls per turn. A normal order is four: search, add, preview, reply. */
+  maxSteps: number;
+  maxToolCalls: number;
+  /** The whole turn, so the stream ends before a proxy cuts it. */
+  turnMs: number;
+}
+
+export const DEFAULT_LIMITS: TurnLimits = { maxSteps: 6, maxToolCalls: 8, turnMs: 45_000 };
+
+export type DoneReason = 'completed' | 'step_limit' | 'timeout' | 'stopped' | 'error';
+
+export type AgentEvent =
+  | { type: 'tool_start'; id: string; name: string; arguments: Record<string, unknown> }
+  | {
+      type: 'tool_end';
+      id: string;
+      name: string;
+      ok: boolean;
+      code: string | null;
+      message: string | null;
+      next_step: string | null;
+      ms: number;
+    }
+  | { type: 'results'; tool: string; data: Record<string, unknown> }
+  | { type: 'text'; text: string }
+  | { type: 'cart'; cart: Record<string, unknown> }
+  | { type: 'confirmation_required'; step: 1 | 2; confirmation: Record<string, unknown> }
+  | { type: 'order'; order: Record<string, unknown> }
+  | { type: 'error'; code: string; message: string; retryable: boolean }
+  | {
+      type: 'done';
+      reason: DoneReason;
+      model: string | null;
+      steps: number;
+      tool_calls: number;
+      input_tokens: number;
+      output_tokens: number;
+      ms: number;
+    };
+
+export type Emit = (event: AgentEvent) => void;
+
+export interface TurnInput {
+  /** Earlier turns, kept by the browser. */
+  history: HistoryTurn[];
+  /** The new message. */
+  text: string;
+}
+
+export interface TurnDeps {
+  model: ChatModel;
+  session: McpSession;
+  limits?: TurnLimits;
+  /** Aborted when the person has gone away; the turn then stops before its next step. */
+  signal?: AbortSignal;
+}
+
+export interface TurnSummary {
+  reason: DoneReason;
+  inputTokens: number;
+  outputTokens: number;
+  /** Set when the provider failed: its HTTP status if it gave one. For the server log only. */
+  modelFailure: { status: number | null } | null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function pick(body: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
+  const picked: Record<string, unknown> = {};
+  for (const key of keys) if (key in body) picked[key] = body[key];
+  return picked;
+}
+
+const CART_FIELDS = [
+  'restaurant',
+  'items',
+  'total',
+  'currency',
+  'cart_version',
+  'constraints',
+  'within_profile_budget',
+  'within_stated_limit',
+  'warnings',
+];
+
+/** An order as the browser shows it, taken from a `place_order` or `track_order` result. */
+export const ORDER_FIELDS: readonly string[] = [
+  'order_id',
+  'status',
+  'total',
+  'currency',
+  'restaurant',
+  'items',
+  'placed_at',
+  'estimated_delivery_at',
+  'eta_minutes',
+  'timeline',
+  'can_cancel',
+  'cancelled_at',
+  'channel',
+];
+
+const CONFIRMATION_FIELDS = [
+  'confirmation_id',
+  'expires_at',
+  'restaurant',
+  'items',
+  'total',
+  'currency',
+  'eta_minutes',
+  'checks',
+  'requires_second_confirmation',
+  'second_confirmation_reasons',
+];
+
+/** The cart as the browser shows it, taken from a `view_cart` or `add_to_cart` result. */
+export function cartEvent(body: Record<string, unknown>): AgentEvent {
+  return { type: 'cart', cart: pick(body, CART_FIELDS) };
+}
+
+/** The confirmation card, built from the server's preview. The model never supplies any of it. */
+export function confirmationEvent(body: Record<string, unknown>, step: 1 | 2): AgentEvent {
+  return { type: 'confirmation_required', step, confirmation: pick(body, CONFIRMATION_FIELDS) };
+}
+
+/** A whole menu (25 dishes in the dataset) fits; anything longer has its lists cut, in stages. */
+const RESULT_CHARS_FOR_MODEL = 16_000;
+const LIST_LIMITS_FOR_MODEL = [30, 15, 8];
+const LISTS_IN_RESULTS = ['restaurants', 'dishes', 'alternatives'];
+
+/**
+ * What the model is shown of a tool result. The confirmation id is left out: the model has
+ * no use for it, and it must not appear in the conversation text. A very long list is cut
+ * and the number left out is stated, so one result cannot crowd out everything else.
+ */
+export function resultForModel(body: Record<string, unknown>): string {
+  const { profile: _profile, eta_basis: _basis, confirmation_id: confirmationId, ...shown } = body;
+  if (confirmationId !== undefined) {
+    shown.confirmation = 'Ready. The app now shows the customer a Confirm button.';
+  }
+  const lengths = new Map<string, number>();
+  for (const key of LISTS_IN_RESULTS) {
+    const list = shown[key];
+    if (Array.isArray(list)) lengths.set(key, list.length);
+  }
+  let text = JSON.stringify(shown);
+  for (const limit of LIST_LIMITS_FOR_MODEL) {
+    if (text.length <= RESULT_CHARS_FOR_MODEL) break;
+    for (const [key, length] of lengths) {
+      if (length > limit) {
+        shown[key] = (shown[key] as unknown[]).slice(0, limit);
+        shown[`${key}_not_shown`] = length - limit;
+      }
+    }
+    text = JSON.stringify(shown);
+  }
+  return text;
+}
+
+/** A limit as a tool result or a model argument may carry it: a number, or digits in a string. */
+function readRupees(value: unknown): number | null {
+  const amount = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+  return typeof amount === 'number' && Number.isFinite(amount) ? amount : null;
+}
+
+/**
+ * Adds the limit to a tool call. The model may pass a lower one of its own; a higher one,
+ * or one that cannot be read, is replaced. The server keeps the lowest it has been given.
+ */
+function withLimit(call: ToolCall, limit: number | null): Record<string, unknown> {
+  if (limit === null || !TOOLS_TAKING_A_LIMIT.has(call.name)) return call.arguments;
+  const own = readRupees(call.arguments.max_total);
+  return { ...call.arguments, max_total: own === null ? limit : Math.min(own, limit) };
+}
+
+const STOPPED_TEXT = 'I could not finish that. Your cart is shown as it is now.';
+
+/** Runs one turn. Every outcome, including a failure, ends with exactly one `done` event. */
+export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Promise<TurnSummary> {
+  const { model, session } = deps;
+  const limits = deps.limits ?? DEFAULT_LIMITS;
+  const started = performance.now();
+  const deadline = started + limits.turnMs;
+
+  let steps = 0;
+  let toolCalls = 0;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  /** The last preview of this turn that no later cart change has made stale. */
+  let pendingPreview: Record<string, unknown> | null = null;
+  let modelFailure: TurnSummary['modelFailure'] = null;
+
+  const finish = (reason: DoneReason): TurnSummary => {
+    emit({
+      type: 'done',
+      reason,
+      model: model.name,
+      steps,
+      tool_calls: toolCalls,
+      input_tokens: inputTokens,
+      output_tokens: outputTokens,
+      ms: Math.round(performance.now() - started),
+    });
+    return { reason, inputTokens, outputTokens, modelFailure };
+  };
+
+  /** The cart as the server has it now; sent whenever something may have changed. */
+  const showCart = async (): Promise<Record<string, unknown> | null> => {
+    const cart = await session.call('view_cart', {}).catch(() => null);
+    if (!cart?.ok) return null;
+    emit(cartEvent(cart.body));
+    return cart.body;
+  };
+
+  const stopWith = async (reason: DoneReason, code: string, message: string, retryable: boolean) => {
+    emit({ type: 'error', code, message, retryable });
+    await showCart();
+    return finish(reason);
+  };
+
+  let tools: ToolDefinition[];
+  let messages: ChatMessage[];
+  let limit: number | null;
+  try {
+    // A limit in this message is stored on the server first, by this code, whatever the model
+    // goes on to do. `preview_order` is the tool that stores one without changing the cart;
+    // its answer is not used, and a confirmation shown earlier for a looser limit goes stale.
+    const stated = statedLimit(input.text);
+    if (stated !== null) await session.call('preview_order', { max_total: stated });
+
+    // A fresh snapshot before the model sees anything: "it" and "the dosa" are resolved from
+    // the cart in the database, never from what the model remembers.
+    const cart = await session.call('view_cart', {});
+    if (!cart.ok) throw new Error('view_cart was refused');
+    emit(cartEvent(cart.body));
+
+    const offered = await session.listTools();
+    tools = offered.filter((tool) => MODEL_TOOLS.includes(tool.name));
+
+    // The limit for this turn is the one the server now holds: from this message or an
+    // earlier one. It ends when the order is placed or the person removes it.
+    const held = isRecord(cart.body.constraints) ? readRupees(cart.body.constraints.max_total) : null;
+    limit = held ?? stated;
+    messages = buildMessages(input.history, input.text, {
+      profile: cart.body.profile ?? null,
+      cart: pick(cart.body, ['restaurant', 'items', 'total', 'constraints']),
+      statedLimit: limit,
+      alreadyAsked: askedLastTurn(input.history),
+    });
+  } catch {
+    emit({
+      type: 'error',
+      code: 'SHOP_UNAVAILABLE',
+      message: 'The shop could not be reached just now. Nothing was changed. Please try again.',
+      retryable: true,
+    });
+    return finish('error');
+  }
+
+  /** Runs one tool call for the model and returns what the model is told about it. */
+  const runTool = async (call: ToolCall): Promise<string> => {
+    toolCalls += 1;
+    const toolStarted = performance.now();
+    const end = (ok: boolean, code: string | null, message: string | null, nextStep: string | null) =>
+      emit({
+        type: 'tool_end',
+        id: call.id,
+        name: call.name,
+        ok,
+        code,
+        message,
+        next_step: nextStep,
+        ms: Math.round(performance.now() - toolStarted),
+      });
+
+    if (!MODEL_TOOLS.includes(call.name)) {
+      // Asked for by name anyway (for example after reading injected text). It is not run.
+      emit({ type: 'tool_start', id: call.id, name: call.name, arguments: {} });
+      end(false, 'TOOL_NOT_AVAILABLE', 'The assistant cannot use this tool.', null);
+      return JSON.stringify({
+        ok: false,
+        error: {
+          code: 'TOOL_NOT_AVAILABLE',
+          message:
+            'This tool is not available to you. Orders are placed and cancelled only when the customer presses a button.',
+        },
+      });
+    }
+
+    const args = withLimit(call, limit);
+    emit({ type: 'tool_start', id: call.id, name: call.name, arguments: args });
+
+    // Either of these can change what the server holds, even when it then refuses, so a
+    // confirmation prepared earlier in this turn is no longer offered.
+    if (call.name === 'add_to_cart' || call.name === 'preview_order') pendingPreview = null;
+
+    let outcome: ToolOutcome;
+    try {
+      outcome = await session.call(call.name, args);
+    } catch {
+      end(false, 'TOOL_UNAVAILABLE', 'The shop did not answer.', null);
+      return JSON.stringify({
+        ok: false,
+        error: {
+          code: 'TOOL_UNAVAILABLE',
+          message: 'The call did not complete. Look at the cart with view_cart before doing anything else.',
+        },
+      });
+    }
+
+    if (!outcome.ok) {
+      const error = isRecord(outcome.body.error) ? outcome.body.error : {};
+      const text = (value: unknown) => (typeof value === 'string' ? value : null);
+      end(false, text(error.code), text(error.message), text(error.next_step));
+      return resultForModel(outcome.body);
+    }
+
+    end(true, null, null, null);
+    if (call.name === 'add_to_cart' || call.name === 'view_cart') {
+      emit(cartEvent(outcome.body));
+    } else if (call.name === 'preview_order') {
+      pendingPreview = outcome.body;
+    } else if (call.name === 'search_restaurants' || call.name === 'get_menu') {
+      emit({
+        type: 'results',
+        tool: call.name,
+        data: pick(outcome.body, [
+          'restaurant',
+          'restaurants',
+          'dishes',
+          'alternatives',
+          'suggestions',
+          'total_count',
+          'city',
+        ]),
+      });
+    } else if (call.name === 'track_order') {
+      emit({ type: 'order', order: pick(outcome.body, ORDER_FIELDS) });
+    }
+    return resultForModel(outcome.body);
+  };
+
+  while (steps < limits.maxSteps) {
+    // Nobody is listening any more: no further model call is paid for and no further tool runs.
+    if (deps.signal?.aborted) return finish('stopped');
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) {
+      return stopWith('timeout', 'TURN_TIMEOUT', STOPPED_TEXT, true);
+    }
+
+    steps += 1;
+    let reply: Awaited<ReturnType<ChatModel['complete']>>;
+    try {
+      const timeLeft = AbortSignal.timeout(Math.ceil(remaining));
+      reply = await model.complete({
+        messages,
+        tools,
+        signal: deps.signal ? AbortSignal.any([timeLeft, deps.signal]) : timeLeft,
+      });
+    } catch (error) {
+      if (deps.signal?.aborted) return finish('stopped');
+      const timedOut = performance.now() >= deadline;
+      if (!timedOut) modelFailure = { status: error instanceof ModelError ? error.status : null };
+      // A wrong key or a refused request will fail the same way again; a busy provider may not.
+      const retryable = timedOut || !(error instanceof ModelError) || error.retryable;
+      // The turn is not restarted: a tool may already have changed the cart, and running it
+      // again could add the same dish twice. The cart is shown as it is and the person decides.
+      return stopWith(
+        timedOut ? 'timeout' : 'error',
+        timedOut ? 'TURN_TIMEOUT' : 'MODEL_UNAVAILABLE',
+        timedOut ? STOPPED_TEXT : 'The assistant could not answer just now. Your cart is shown as it is now.',
+        retryable,
+      );
+    }
+    inputTokens += reply.usage.inputTokens;
+    outputTokens += reply.usage.outputTokens;
+
+    if (reply.text.trim() !== '') emit({ type: 'text', text: reply.text });
+    if (reply.toolCalls.length === 0) {
+      if (pendingPreview) emit(confirmationEvent(pendingPreview, 1));
+      return finish('completed');
+    }
+
+    messages.push({ role: 'assistant', text: reply.text, toolCalls: reply.toolCalls });
+    for (const call of reply.toolCalls) {
+      if (deps.signal?.aborted) return finish('stopped');
+      const content =
+        toolCalls >= limits.maxToolCalls
+          ? JSON.stringify({
+              ok: false,
+              error: { code: 'TOO_MANY_CALLS', message: 'No more tool calls this turn.' },
+            })
+          : await runTool(call);
+      messages.push({ role: 'tool', callId: call.id, content });
+    }
+  }
+
+  // Out of steps while the model was still calling tools. What it prepared is still shown.
+  emit({ type: 'text', text: STOPPED_TEXT });
+  await showCart();
+  if (pendingPreview) emit(confirmationEvent(pendingPreview, 1));
+  return finish('step_limit');
+}
