@@ -20,7 +20,7 @@ jobs:
     # A real Postgres server, so the same test suite also runs through the production driver.
     services:
       postgres:
-        image: postgres:17
+        image: postgres:18
         env:
           POSTGRES_PASSWORD: postgres
         ports:
