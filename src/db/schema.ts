@@ -299,3 +299,22 @@ export const orderItems = pgTable(
     ),
   ],
 );
+
+// Tokens the chat assistant has used on each UTC day. One row per day, added to after
+// every turn. It exists to enforce a daily cap, so a public link cannot run up a model
+// bill; it holds no user data.
+export const llmUsage = pgTable(
+  'llm_usage',
+  {
+    day: text('day').primaryKey(),
+    inputTokens: integer('input_tokens').notNull().default(0),
+    outputTokens: integer('output_tokens').notNull().default(0),
+    turns: integer('turns').notNull().default(0),
+  },
+  (table) => [
+    check(
+      'llm_usage_counts_check',
+      sql`${table.inputTokens} >= 0 and ${table.outputTokens} >= 0 and ${table.turns} >= 0`,
+    ),
+  ],
+);
