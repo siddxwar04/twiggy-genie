@@ -16,7 +16,27 @@ A food-ordering backend with a remote MCP server and (later) a chat assistant, b
 
 - REST routes for a web app: `GET /api/cart`, `POST /api/cart/items`, `DELETE /api/cart/constraints`, `GET /api/orders`, `GET /api/orders/:id`. They call the same services as the tools.
 
-The chat assistant and the web app are not implemented yet. The service is not deployed yet. No request rate limits are in place yet. Searching, previewing, placing and cancelling are reached through the MCP tools only.
+The chat assistant and the web app are not implemented yet. No request rate limits are in place yet. Searching, previewing, placing and cancelling are reached through the MCP tools only.
+
+## Live server
+
+The service runs at **https://twiggy-genie-5m8v.onrender.com** with the full catalogue loaded (120 restaurants, 3,000 dishes).
+
+```bash
+# 1. Get a token
+curl -s -X POST https://twiggy-genie-5m8v.onrender.com/api/eval/token \
+  -H "Content-Type: application/json" \
+  -d '{"diet":"veg","allergens":[],"city":"Bengaluru","budget":500}'
+
+# 2. List the tools (replace TOKEN)
+curl -s -X POST https://twiggy-genie-5m8v.onrender.com/mcp \
+  -H "Authorization: Bearer TOKEN" -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+The MCP endpoint is `https://twiggy-genie-5m8v.onrender.com/mcp`; send the token as `Authorization: Bearer TOKEN`.
+
+It is hosted on a free Render instance in Singapore with a Neon Postgres database in the same region. A free instance sleeps after a period without requests, so the first request after a pause is slow while it wakes.
 
 ## The eight tools
 

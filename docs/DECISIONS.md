@@ -63,6 +63,10 @@ Decisions that shaped the code in this repository, with the reason for each. Onl
 | In production the server refuses to start without `DATABASE_URL` | Otherwise a misconfigured deployment would run on an empty embedded database and lose its data on restart. |
 | Database errors are logged without the query and its parameters | The driver puts both in the error message; parameters can include a token hash or profile data. |
 | Any origin may call the API (CORS `*`) | Authentication is a bearer header the caller must already hold; there are no cookies for a hostile page to reuse. |
+| The server and the database are in the same region (Render and Neon, both Singapore) | A tool call makes several queries one after another. Measured from India with the database in the US, one query took 400–500 ms and a tool call 2–13 s; with the database in Singapore one query took about 80 ms, and with the server beside it a tool call takes about 0.1–0.5 s. Singapore is the closest region both hosts offer. |
+| The app reaches Neon through the pooled connection string and the plain `pg` driver | The service is one long-running Node process with a small pool, which is what the `pg` driver is for. Neon's HTTP driver suits short-lived functions, which this is not. |
+| CI tests on the same Postgres major version as the hosted database (18) | A difference between versions should show up in CI, not in production. |
+| The npm scripts read `.env` and then `.env.local` | The Neon command-line tool writes connection strings to `.env.local`. Both files are ignored by git. |
 
 ## Catalogue data
 
