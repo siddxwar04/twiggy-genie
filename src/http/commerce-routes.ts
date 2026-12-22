@@ -5,15 +5,16 @@ import { addToCart, clearConstraints, viewCart } from '../cart/cart-service.ts';
 import type { Db } from '../db/client.ts';
 import { MAX_LINE_QUANTITY } from '../db/schema.ts';
 import { successBody } from '../envelope.ts';
-import { listOrders, trackOrder } from '../orders/order-service.ts';
+import { listOrders, previewOrder, trackOrder } from '../orders/order-service.ts';
 import type { OrderSettings } from '../policy/lifecycle.ts';
 import { NO_CONSTRAINT_REQUEST } from '../policy/requested-constraints.ts';
+import { getMenu } from '../search/menu-service.ts';
 import { currentUser, parse, requireUser } from './account-routes.ts';
 
 // REST routes the web app uses to show and adjust the cart and to show orders. They are
 // thin: each one calls the same service function as the MCP tool of the same purpose, so
 // a rule cannot differ between a tool call and a button. Nothing here places or cancels
-// an order.
+// an order: a preview only prepares a confirmation, and using it is a separate request.
 
 const cartItemSchema = z.object({
   dish_id: z.string().max(20),
@@ -47,6 +48,16 @@ export function commerceRoutes(db: Db, settings: OrderSettings): Router {
   // The only way to loosen a cart's constraints. It is a route for a person; no tool does this.
   router.delete('/cart/constraints', signedIn, async (_req, res) => {
     send(res, await clearConstraints(db, currentUser(res)));
+  });
+
+  // The "View menu" button: every dish of one restaurant, each marked orderable or not.
+  router.get('/restaurants/:id/menu', signedIn, async (req, res) => {
+    send(res, await getMenu(db, currentUser(res), String(req.params.id), NO_CONSTRAINT_REQUEST));
+  });
+
+  // The "Review order" button: the same check and the same confirmation as the preview_order tool.
+  router.post('/orders/preview', signedIn, async (_req, res) => {
+    send(res, await previewOrder(db, currentUser(res), NO_CONSTRAINT_REQUEST, settings));
   });
 
   router.get('/orders', signedIn, async (_req, res) => {

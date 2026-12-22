@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import express, { type ErrorRequestHandler, type Express, type RequestHandler } from 'express';
@@ -28,6 +29,8 @@ export interface AppDeps {
   model?: ChatModel | null;
   /** Tokens all users together may use in one UTC day. */
   dailyTokenCap?: number;
+  /** The folder holding the built web app (index.html and assets). Without it only the API is served. */
+  webDir?: string;
 }
 
 const CORS_HEADERS =
@@ -136,6 +139,33 @@ export function createApp(deps: AppDeps): { app: Express; close(): Promise<void>
   app.all('/mcp', (req, res) => {
     mcpNodeHandler(req, res).catch((error: unknown) => logger.error({ err: error }, 'mcp adapter failed'));
   });
+
+  // The built web app, when there is one. It is static files: the browser gets the same
+  // page for every address and talks to the API above with the person's token.
+  if (deps.webDir) {
+    const indexFile = path.join(deps.webDir, 'index.html');
+    // File names under /assets contain a hash of their content, so they can be cached for good.
+    app.use(
+      '/assets',
+      express.static(path.join(deps.webDir, 'assets'), { immutable: true, maxAge: '365d', index: false }),
+    );
+    app.use(express.static(deps.webDir, { index: false }));
+    app.use((req, res, next) => {
+      const isPage = req.method === 'GET' && !req.path.startsWith('/api/') && req.path !== '/mcp';
+      if (!isPage || req.path.startsWith('/assets/')) return next();
+      // The page may load scripts, styles and fonts from this server only, and may not be framed.
+      res.setHeader(
+        'content-security-policy',
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
+          "base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+      );
+      res.setHeader('x-content-type-options', 'nosniff');
+      res.setHeader('referrer-policy', 'no-referrer');
+      // The page itself is small and names the current asset files, so it is never cached.
+      res.setHeader('cache-control', 'no-cache');
+      res.sendFile(indexFile);
+    });
+  }
 
   app.use((_req, _res, next) => {
     next(new AppError('NOT_FOUND', 'No such route.'));

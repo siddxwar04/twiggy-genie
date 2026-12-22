@@ -82,6 +82,7 @@ export async function startTestApp(
     lifecycleSpeed?: number;
     model?: ChatModel | null;
     dailyTokenCap?: number;
+    webDir?: string;
   } = {},
 ): Promise<TestApp> {
   const database = await openTestDatabase();
@@ -100,6 +101,7 @@ export async function startTestApp(
     lifecycleSpeed: options.lifecycleSpeed,
     model: options.model,
     dailyTokenCap: options.dailyTokenCap,
+    webDir: options.webDir,
   });
   const listener = app.listen(0, '127.0.0.1');
   await new Promise((resolve) => listener.once('listening', resolve));
