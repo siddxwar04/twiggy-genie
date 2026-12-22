@@ -201,6 +201,8 @@ describe('place_order', () => {
     ['an empty confirmation', '  ', 'CONFIRMATION_REQUIRED'],
     ['a made-up confirmation', 'cf_AAAAAAAAAAAAAAAAAAAAAA', 'CONFIRMATION_INVALID'],
     ['something that is not an id at all', "' or 1=1 --", 'CONFIRMATION_INVALID'],
+    ['an id that ends in a NUL byte', 'cf_AAAAAAAAAAAAAAAAAAAAA\u0000', 'CONFIRMATION_INVALID'],
+    ['a lone NUL byte', '\u0000', 'CONFIRMATION_INVALID'],
   ])('invariant 7: with %s nothing is ordered', async (_label, confirmationId, code) => {
     const { user } = await readyToOrder();
     const result = await user.place(confirmationId);
@@ -565,6 +567,122 @@ describe('invariant 14: cancel_order', () => {
     expect(results.filter((result) => result.isError).map((result) => result.error.code)).toEqual(
       Array(4).fill('INVALID_STATE'),
     );
+  });
+});
+
+describe('invariant 8: more ways a confirmation must not work', () => {
+  it('invariant 1: someone else’s used or expired confirmation is exactly like a made-up one', async () => {
+    const used = await readyToOrder();
+    await used.user.place(used.id);
+    const expired = await readyToOrder();
+    const other = await shopper();
+    await other.add('D9001');
+    const madeUp = (await other.place('cf_AAAAAAAAAAAAAAAAAAAAAA')).error;
+
+    advance(601);
+    for (const id of [used.id, expired.id]) {
+      const result = await other.place(id);
+      expect(result.error).toEqual(madeUp);
+      expect(result).not.toHaveProperty('order_id');
+    }
+    expect(await other.orderRows()).toEqual([]);
+  });
+
+  it.each([
+    [
+      'two prices are swapped',
+      async () => {
+        await app.database.db.update(dishes).set({ price: 150 }).where(eq(dishes.id, 'D9001'));
+        await app.database.db.update(dishes).set({ price: 90 }).where(eq(dishes.id, 'D9002'));
+      },
+    ],
+    [
+      'a dish is renamed',
+      async () => {
+        await app.database.db.update(dishes).set({ name: 'Another Dosa' }).where(eq(dishes.id, 'D9001'));
+      },
+    ],
+  ])('is stale when %s in the catalogue, although version and total are the same', async (_label, change) => {
+    const user = await shopper();
+    await user.add('D9001');
+    await user.add('D9002');
+    const preview = await user.preview();
+    await change();
+    expect((await user.call('view_cart')).total).toBe(preview.total);
+    expect((await user.place(preview.confirmation_id)).error.code).toBe('CONFIRMATION_STALE');
+    expect(await user.orderRows()).toEqual([]);
+    // A new preview shows the new content and gets a new confirmation.
+    expect((await user.preview()).confirmation_id).not.toBe(preview.confirmation_id);
+  });
+
+  it('refuses a web account whose city changed behind the cart', async () => {
+    const token = await registerWebUser({ diet: 'nonveg', city: 'Bengaluru' });
+    const account = await authenticate(app.database.db, token);
+    if (!account) throw new Error('token did not authenticate');
+    await callToolRaw(app.baseUrl, token, 'add_to_cart', { dish_id: 'D9001' });
+    const preview = (await callToolRaw(app.baseUrl, token, 'preview_order')).structuredContent;
+    // Changed directly in the database: no cart version bump, so only the re-check can catch it.
+    await app.database.db.update(users).set({ city: 'Pune' }).where(eq(users.id, account.id));
+    const result = await callToolRaw(app.baseUrl, token, 'place_order', {
+      confirmation_id: preview.confirmation_id,
+    });
+    expect(result.structuredContent.error.code).toBe('OUTSIDE_DELIVERY_CITY');
+  });
+});
+
+describe('invariant 10: between and around the two steps', () => {
+  async function afterStepOne() {
+    const user = await shopper();
+    await user.add('D9008', 2);
+    const id = (await user.preview()).confirmation_id as string;
+    expect((await user.place(id)).error.code).toBe('SECOND_CONFIRMATION_REQUIRED');
+    return { user, id };
+  }
+
+  it('a cart change between the steps makes the confirmation stale', async () => {
+    const { user, id } = await afterStepOne();
+    await user.add('D9007');
+    expect((await user.place(id, { second_confirmation: true })).error.code).toBe('CONFIRMATION_STALE');
+    expect(await user.orderRows()).toEqual([]);
+  });
+
+  it('invariant 5: the second step checks the cart again', async () => {
+    const { user, id } = await afterStepOne();
+    await app.database.db.update(restaurants).set({ isOpen: false }).where(eq(restaurants.id, 'R902'));
+    expect((await user.place(id, { second_confirmation: true })).error.code).toBe('RESTAURANT_CLOSED');
+    expect(await user.orderRows()).toEqual([]);
+  });
+
+  it('invariant 12: a recorded approval does not stand in for the second step', async () => {
+    const user = await shopper();
+    await user.add('D9008', 2);
+    const id = (await user.preview()).confirmation_id as string;
+    await recordApproval(app.database.db, user.user, id, 'genie_click', {
+      now: () => clock,
+      lifecycleSpeed: 1,
+    });
+    expect((await user.place(id, { second_confirmation: true })).error.code).toBe(
+      'SECOND_CONFIRMATION_REQUIRED',
+    );
+    expect(await user.orderRows()).toEqual([]);
+    expect(await user.place(id, { second_confirmation: true })).toMatchObject({
+      status: 'PLACED',
+      channel: 'genie_click',
+    });
+  });
+});
+
+describe('lifecycle speed', () => {
+  it('divides every stage time by the speed', async () => {
+    const { user, id } = await readyToOrder();
+    const fast = { now: () => clock, lifecycleSpeed: 10 };
+    await placeOrder(app.database.db, user.user, { confirmationId: id, secondConfirmation: false }, fast);
+    const [row] = await user.orderRows();
+    if (!row) throw new Error('no order row');
+    const sincePlaced = (stage: Date) => stage.getTime() - row.placedAt.getTime();
+    expect(sincePlaced(row.acceptedAt)).toBe(2_000);
+    expect(sincePlaced(row.preparingAt)).toBe(4_000);
+    expect(sincePlaced(row.deliveredAt)).toBe((row.etaMinutes * 60_000) / 10);
   });
 });
 

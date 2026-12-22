@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 
 import { and, desc, eq, gt, isNull } from 'drizzle-orm';
 
@@ -44,6 +44,24 @@ const ORDER_ID = /^ord_[0-9a-f]{24}$/;
 
 /** 128 random bits: a confirmation cannot be guessed, and it only works for its own user anyway. */
 const newConfirmationId = () => `cf_${randomBytes(16).toString('base64url')}`;
+const CONFIRMATION_ID = /^cf_[A-Za-z0-9_-]{22}$/;
+
+/**
+ * A fingerprint of exactly what a preview showed. The cart version catches every change
+ * made through the cart; this also catches a catalogue change (a new price or name) that
+ * happens to leave the total the same.
+ */
+function contentHash(lines: readonly CartEntry[]): string {
+  const shown = lines
+    .map((line) => [line.dish.id, line.quantity, line.dish.price, line.dish.name] as const)
+    .sort((a, b) => a[0].localeCompare(b[0]));
+  return createHash('sha256').update(JSON.stringify(shown)).digest('hex');
+}
+
+const invalidConfirmation = () =>
+  new AppError('CONFIRMATION_INVALID', 'This confirmation_id is not valid.', {
+    nextStep: 'Call preview_order to get a confirmation for the current cart.',
+  });
 
 interface CheckedCart {
   lines: CartEntry[];
@@ -146,6 +164,7 @@ export async function previewOrder(
     if (checked instanceof AppError) return { failure: checked, removed: stored.removed };
 
     const now = settings.now();
+    const shown = contentHash(checked.lines);
     const [reusable] = await tx
       .select()
       .from(previews)
@@ -154,6 +173,7 @@ export async function previewOrder(
           eq(previews.userId, user.id),
           eq(previews.cartVersion, version),
           eq(previews.total, checked.total),
+          eq(previews.contentHash, shown),
           isNull(previews.consumedAt),
           gt(previews.expiresAt, now),
         ),
@@ -165,6 +185,7 @@ export async function previewOrder(
       userId: user.id,
       cartVersion: version,
       total: checked.total,
+      contentHash: shown,
       createdAt: now,
       expiresAt: new Date(now.getTime() + PREVIEW_LIFETIME_MS),
     };
@@ -302,17 +323,16 @@ export async function placeOrder(db: Db, caller: AuthUser, input: PlaceOrderInpu
           'Call preview_order, show the user the items and the total, and call place_order with its confirmation_id only after they confirm.',
       });
     }
+    // Something that is not shaped like an id is never sent to the database.
+    if (!CONFIRMATION_ID.test(confirmationId)) return invalidConfirmation();
     // Looked up by id AND user: someone else's confirmation is exactly like one that does not exist.
+    // The row is locked, so an approval being recorded at this moment is either seen or waits.
     const [preview] = await tx
       .select()
       .from(previews)
       .where(and(eq(previews.id, confirmationId), eq(previews.userId, user.id)))
-      .limit(1);
-    if (!preview) {
-      return new AppError('CONFIRMATION_INVALID', 'This confirmation_id is not valid.', {
-        nextStep: 'Call preview_order to get a confirmation for the current cart.',
-      });
-    }
+      .for('update');
+    if (!preview) return invalidConfirmation();
     if (preview.consumedAt) {
       const [existing] = await tx.select().from(orders).where(eq(orders.previewId, preview.id)).limit(1);
       if (!existing) throw new Error('a consumed preview has no order');
@@ -344,7 +364,11 @@ export async function placeOrder(db: Db, caller: AuthUser, input: PlaceOrderInpu
     const freshTotal = totalOf(
       lines.map((line) => ({ unitPrice: line.dish.price, quantity: line.quantity })),
     );
-    if (preview.cartVersion !== cart.version || preview.total !== freshTotal) return stale;
+    const changed =
+      preview.cartVersion !== cart.version ||
+      preview.total !== freshTotal ||
+      preview.contentHash !== contentHash(lines);
+    if (changed) return stale;
 
     const checked = await checkCart(tx, user, effectiveConstraints(user, extrasOf(cart)), lines);
     if (checked instanceof AppError) return checked;
@@ -446,6 +470,7 @@ export async function recordApproval(
   settings: OrderSettings,
 ): Promise<void> {
   const now = settings.now();
+  if (!CONFIRMATION_ID.test(confirmationId)) throw invalidConfirmation();
   const updated = await db
     .update(previews)
     .set({ approvedAt: now, approvedChannel: channel })
@@ -458,9 +483,5 @@ export async function recordApproval(
       ),
     )
     .returning({ id: previews.id });
-  if (updated.length === 0) {
-    throw new AppError('CONFIRMATION_INVALID', 'This confirmation_id is not valid.', {
-      nextStep: 'Call preview_order to get a confirmation for the current cart.',
-    });
-  }
+  if (updated.length === 0) throw invalidConfirmation();
 }

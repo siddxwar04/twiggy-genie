@@ -1,0 +1,1 @@
+ALTER TABLE "previews" ADD COLUMN "content_hash" text DEFAULT '' NOT NULL;

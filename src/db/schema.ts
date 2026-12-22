@@ -213,6 +213,8 @@ export const previews = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     cartVersion: integer('cart_version').notNull(),
     total: integer('total').notNull(),
+    // A fingerprint of the lines that were shown: dish, quantity, name and price of each.
+    contentHash: text('content_hash').notNull().default(''),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     // Set by the first place_order call of an order that needs two confirmation steps.
