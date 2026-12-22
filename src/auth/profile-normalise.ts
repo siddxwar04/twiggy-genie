@@ -12,13 +12,14 @@ export interface NormalisedProfile {
   unknownAllergens: string[];
   city: City | null;
   budget: number | null;
-  /** What was guessed, for a human to read later. */
+  /** What was guessed or left out, one statement per line. Shown to the caller as a warning. */
   notes: string | null;
 }
 
 const MAX_BUDGET = 10_000_000;
 const MAX_UNKNOWN_ALLERGENS = 10;
 const MAX_DEPTH = 4;
+const MAX_NOTES_LENGTH = 500;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -63,8 +64,10 @@ function strings(value: unknown, depth = 0): string[] {
 
 // ---------------------------------------------------------------------------- diet
 
-// The one permissive answer ("eats everything") is given only for these exact spellings.
-const EATS_EVERYTHING = /^(any|all|none|nonveg|nonvegetarians?|omnivore|everything)$/;
+// The one permissive answer ("eats everything") is given only for these exact spellings,
+// which include the usual misspellings of "non-vegetarian".
+const EATS_EVERYTHING =
+  /^(any|anything|all|none|everything|omnivor(e|es|ous)|norestrictions?|nopreferences?|nonveg(etarian|eterian|itarian|atarian|gie)?s?)$/;
 // Words that turn a statement around: "no egg", "eggless", "egg-free", "non-egg".
 const NEGATION =
   /^(no|not|non|never|without|excluding|exclude|excludes|except|avoid|avoids|avoiding|minus|dont|free|less)$/;
@@ -73,23 +76,42 @@ function isNegated(text: string): boolean {
   return words(text).some((word) => NEGATION.test(word) || /(less|free)$/.test(word) || /^non/.test(word));
 }
 
-export function normaliseDiet(value: unknown): { diet: Diet; note: string | null } {
-  if (value === null || value === undefined) return { diet: 'nonveg', note: null };
+export interface DietReading {
+  diet: Diet;
+  /** What was guessed, if anything. */
+  note: string | null;
+  /** Tracked allergens that the diet text itself rules out ("vegetarian, no peanuts"). */
+  excludes: Allergen[];
+}
+
+const NOTHING_STATED: DietReading = { diet: 'nonveg', note: null, excludes: [] };
+
+export function normaliseDiet(value: unknown): DietReading {
+  if (value === null || value === undefined) return NOTHING_STATED;
   const text = strings(value).join(' ');
-  if (typeof value === 'string' && text.trim() === '') return { diet: 'nonveg', note: null };
+  if (typeof value === 'string' && text.trim() === '') return NOTHING_STATED;
 
   const stem = letters(text);
-  if (EATS_EVERYTHING.test(stem)) return { diet: 'nonveg', note: null };
-  if (stem.includes('jain')) return { diet: 'jain', note: null };
+  if (EATS_EVERYTHING.test(stem)) return NOTHING_STATED;
+  // A restriction written into the diet text must not be lost just because it is in the wrong field.
+  const excludes = allergensNamedIn(text);
+  if (stem.includes('jain')) return { diet: 'jain', note: null, excludes };
   // "Egg" widens a vegetarian diet, so it is accepted only when nothing in the text negates it.
-  if (stem.includes('egg') && !isNegated(text)) return { diet: 'eggetarian', note: null };
+  if (stem.includes('egg') && !isNegated(text)) return { diet: 'eggetarian', note: null, excludes };
   if (stem.includes('vegan')) {
-    return { diet: 'veg', note: 'diet "vegan" is treated as veg; dairy is not excluded by the diet' };
+    return {
+      diet: 'veg',
+      note: 'diet "vegan" is not a tracked diet: it is treated as veg, and dishes listing dairy or egg are excluded',
+      excludes: ALLERGENS.filter(
+        (allergen) => allergen === 'dairy' || allergen === 'egg' || excludes.includes(allergen),
+      ),
+    };
   }
-  if (/^veg(etarian)?s?$/.test(stem)) return { diet: 'veg', note: null };
+  if (/^veg(etarian)?s?$/.test(stem)) return { diet: 'veg', note: null, excludes };
   return {
     diet: 'veg',
     note: `diet "${clean(text, 60)}" was not matched exactly and is treated as veg, the stricter reading`,
+    excludes,
   };
 }
 
@@ -150,6 +172,38 @@ function joinCompounds(list: string[]): string[] {
   return joined;
 }
 
+/** The tracked allergens one word stands for: "peanuts" → peanut, "milk" → dairy, "nuts" → both nut kinds. */
+function trackedAllergens(word: string): Allergen[] {
+  if (word === 'nut' || word === 'nuts') return ['peanut', 'tree_nut'];
+  return ALLERGEN_STEMS.filter(([stem]) => word.includes(stem)).map(([, allergen]) => allergen);
+}
+
+/** Tracked allergens named inside text about something else (a diet). "Egg" is left to the diet rules. */
+function allergensNamedIn(text: string): Allergen[] {
+  const named = joinCompounds(words(text)).flatMap(trackedAllergens);
+  return ALLERGENS.filter((allergen) => allergen !== 'egg' && named.includes(allergen));
+}
+
+const SAYS_YES = /^(true|yes|y|1)$/;
+const SAYS_NO = /^(false|no|n|0|none|null|nil)?$/;
+
+/**
+ * The texts to read allergens from. In an object the KEY names the allergen:
+ * {"peanut": true}, {"peanut": "yes"} and {"peanut": "severe"} all mean peanut, while
+ * {"peanut": false} and {"peanut": "no"} mean nothing.
+ */
+function allergenTexts(value: unknown): string[] {
+  if (!isRecord(value)) return strings(value);
+  return Object.entries(value).flatMap(([key, item]) => {
+    if (typeof item === 'object' && item !== null) return strings(item, 1);
+    const answer = String(item ?? '')
+      .trim()
+      .toLowerCase();
+    if (SAYS_NO.test(answer)) return [];
+    return SAYS_YES.test(answer) ? [key] : [key, answer];
+  });
+}
+
 /**
  * Every word must be accounted for: it is filler, it maps to a tracked allergen, or it is
  * kept as an unknown allergen. Nothing the caller wrote is silently dropped.
@@ -158,19 +212,16 @@ export function normaliseAllergens(value: unknown): { allergens: Allergen[]; unk
   const known = new Set<Allergen>();
   const unknown = new Set<string>();
 
-  for (const word of joinCompounds(strings(value).flatMap(words))) {
+  for (const word of joinCompounds(allergenTexts(value).flatMap(words))) {
     if (NOT_AN_ALLERGEN.has(word)) continue;
     if (!/^[a-z]+$/.test(word)) {
       // Another script or a number: it cannot be matched, and must not be ignored.
       unknown.add('unrecognised');
-    } else if (word === 'nut' || word === 'nuts') {
-      known.add('peanut');
-      known.add('tree_nut');
-    } else {
-      const matches = ALLERGEN_STEMS.filter(([stem]) => word.includes(stem));
-      if (matches.length === 0) unknown.add(word.slice(0, 40));
-      for (const [, allergen] of matches) known.add(allergen);
+      continue;
     }
+    const tracked = trackedAllergens(word);
+    if (tracked.length === 0) unknown.add(word.slice(0, 40));
+    for (const allergen of tracked) known.add(allergen);
   }
 
   return {
@@ -219,6 +270,39 @@ export function normaliseBudget(value: unknown): number | null {
 
 type ProfileField = 'diet' | 'allergens' | 'city' | 'budget';
 
+const FIELD_NAMES: ReadonlyArray<readonly [name: string, field: ProfileField]> = [
+  ['diet', 'diet'],
+  ['allergens', 'allergens'],
+  ['allergies', 'allergens'],
+  ['city', 'city'],
+  ['budget', 'budget'],
+];
+
+/** How many single-letter edits turn one word into the other; swapping two neighbours counts as one. */
+function editDistance(a: string, b: string): number {
+  const width = b.length + 1;
+  const table: number[] = [];
+  const cell = (row: number, column: number) => table[row * width + column] ?? 0;
+  for (let row = 0; row <= a.length; row += 1) {
+    for (let column = 0; column <= b.length; column += 1) {
+      if (row === 0 || column === 0) {
+        table.push(row + column);
+        continue;
+      }
+      const substitution = a[row - 1] === b[column - 1] ? 0 : 1;
+      let best = Math.min(
+        cell(row - 1, column) + 1,
+        cell(row, column - 1) + 1,
+        cell(row - 1, column - 1) + substitution,
+      );
+      const swapped = row > 1 && column > 1 && a[row - 1] === b[column - 2] && a[row - 2] === b[column - 1];
+      if (swapped) best = Math.min(best, cell(row - 2, column - 2) + 1);
+      table.push(best);
+    }
+  }
+  return cell(a.length, b.length);
+}
+
 /** Callers do not always use our exact key names: "Diet", "dietary_preference", "allergies", "max_budget". */
 function fieldForKey(key: string): ProfileField | null {
   const stem = letters(key);
@@ -226,38 +310,99 @@ function fieldForKey(key: string): ProfileField | null {
   if (stem.startsWith('diet') || stem.startsWith('food')) return 'diet';
   if (stem.startsWith('city') || stem.startsWith('location')) return 'city';
   if (stem.includes('budget')) return 'budget';
+  // A typing slip in the key ("dite", "alleregens", "bugdet") must not drop the field.
+  for (const [name, field] of FIELD_NAMES) {
+    if (editDistance(stem, name) <= (name.length <= 6 ? 1 : 2)) return field;
+  }
   return null;
 }
 
-function pickFields(input: Record<string, unknown>): Partial<Record<ProfileField, unknown>> {
-  const fields: Partial<Record<ProfileField, unknown>> = {};
+interface PickedFields {
+  /** Every value sent for a field; a body can name the same field twice ("diet" and "dietary_preference"). */
+  values: Record<ProfileField, unknown[]>;
+  /** Keys that matched no field. */
+  ignored: string[];
+}
+
+function pickFields(input: Record<string, unknown>): PickedFields {
+  const picked: PickedFields = { values: { diet: [], allergens: [], city: [], budget: [] }, ignored: [] };
   for (const [key, value] of Object.entries(input)) {
     const field = fieldForKey(key);
-    if (field && !Object.hasOwn(fields, field)) fields[field] = value;
+    if (field) picked.values[field].push(value);
+    else picked.ignored.push(key);
   }
-  return fields;
+  return picked;
+}
+
+function hasAnyField(picked: PickedFields): boolean {
+  return Object.values(picked.values).some((values) => values.length > 0);
+}
+
+/** The body itself, or the first object nested inside it that has a profile field: {"profile": {...}}. */
+function findProfile(value: unknown, depth = 0): PickedFields | null {
+  if (depth > MAX_DEPTH) return null;
+  if (isRecord(value)) {
+    const picked = pickFields(value);
+    if (hasAnyField(picked)) return picked;
+  }
+  if (typeof value !== 'object' || value === null) return null;
+  for (const item of Object.values(value)) {
+    const found = findProfile(item, depth + 1);
+    if (found) return found;
+  }
+  return null;
+}
+
+// When a body states a diet twice, the stricter statement wins.
+const STRICTNESS: Record<Diet, number> = { nonveg: 0, eggetarian: 1, veg: 2, jain: 3 };
+
+function isStated(value: unknown): boolean {
+  return value !== null && value !== undefined && value !== '';
 }
 
 function normalise(input: Record<string, unknown>): NormalisedProfile {
-  let fields = pickFields(input);
-  if (Object.keys(fields).length === 0) {
-    // Nothing recognised at the top level: accept one level of wrapping, {"profile": {...}}.
-    const wrapped = Object.values(input)
-      .filter(isRecord)
-      .map(pickFields)
-      .find((inner) => Object.keys(inner).length > 0);
-    if (wrapped) fields = wrapped;
+  const picked = findProfile(input) ?? pickFields(input);
+  const notes: string[] = [];
+
+  const dietReadings = picked.values.diet.map(normaliseDiet);
+  let strictest = NOTHING_STATED;
+  for (const reading of dietReadings) {
+    if (STRICTNESS[reading.diet] > STRICTNESS[strictest.diet]) strictest = reading;
+    if (reading.note) notes.push(reading.note);
   }
 
-  const { diet, note } = normaliseDiet(fields.diet);
-  const { allergens, unknownAllergens } = normaliseAllergens(fields.allergens);
+  const allergenReadings = picked.values.allergens.map(normaliseAllergens);
+  const known = new Set<Allergen>([
+    ...allergenReadings.flatMap((reading) => reading.allergens),
+    ...dietReadings.flatMap((reading) => reading.excludes),
+  ]);
+  const unknown = new Set(allergenReadings.flatMap((reading) => reading.unknownAllergens));
+
+  const city = picked.values.city.map(normaliseCity).find((value) => value !== null) ?? null;
+
+  const budgets = picked.values.budget.map(normaliseBudget).filter((value) => value !== null);
+  const budget = budgets.length > 0 ? Math.min(...budgets) : null;
+  if (budget === null && picked.values.budget.some(isStated)) {
+    notes.push('the budget was not understood, so no budget limit is applied');
+  }
+
+  // A safety field that never arrived, next to keys we could not place, is the dangerous
+  // combination: the caller may believe a restriction was recorded. Say so on every result.
+  const missing = (['diet', 'allergens'] as const).filter((field) => picked.values[field].length === 0);
+  const ignored = picked.ignored.map((key) => clean(key, 30)).filter((key) => key !== '');
+  if (missing.length > 0 && ignored.length > 0) {
+    notes.push(
+      `no ${missing.join(' or ')} field was recognised; these fields were ignored: ${ignored.slice(0, 5).join(', ')}`,
+    );
+  }
+
   return {
-    diet,
-    allergens,
-    unknownAllergens,
-    city: normaliseCity(fields.city),
-    budget: normaliseBudget(fields.budget),
-    notes: note,
+    diet: strictest.diet,
+    allergens: ALLERGENS.filter((allergen) => known.has(allergen)),
+    unknownAllergens: [...unknown].slice(0, MAX_UNKNOWN_ALLERGENS),
+    city,
+    budget,
+    notes: notes.length > 0 ? notes.join('\n').slice(0, MAX_NOTES_LENGTH) : null,
   };
 }
 
