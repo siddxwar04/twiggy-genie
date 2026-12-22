@@ -1,6 +1,6 @@
 # Twiggy Genie
 
-A food-ordering backend with a remote MCP server and a chat assistant that uses the same tools, built so that diet, allergen and budget rules are enforced by code rather than by a prompt.
+A food-ordering backend with a remote MCP server, and a chat web app whose assistant uses the same tools, built so that diet, allergen and budget rules are enforced by code rather than by a prompt.
 
 > **Status: early development.** This README describes only what is in the repository today. It is updated with each milestone.
 
@@ -14,11 +14,13 @@ A food-ordering backend with a remote MCP server and a chat assistant that uses 
 - `npm run db:seed` — validates the dataset files and loads them into the catalogue tables (see below).
 - Automated tests for the rules below, each safety rule by name, and a smoke script that places a whole order over HTTP.
 
-- REST routes for a web app: `GET /api/cart`, `POST /api/cart/items`, `DELETE /api/cart/constraints`, `GET /api/orders`, `GET /api/orders/:id`. They call the same services as the tools.
+- REST routes for the web app: `GET /api/cart`, `POST /api/cart/items`, `DELETE /api/cart/constraints`, `GET /api/restaurants/:id/menu`, `POST /api/orders/preview`, `GET /api/orders`, `GET /api/orders/:id`. They call the same services as the tools.
 
 - The chat assistant's server side: `POST /api/chat` (one turn, answered as a stream of events), `POST /api/orders/confirm` (the Confirm button) and `POST /api/orders/:id/cancel` (the Cancel button). See "The chat assistant" below.
 
-The web app (the screens) is not implemented yet. The assistant's model client is tested against a stand-in for the provider and has not yet been run against the real API, so the assistant is switched off on the live server. Rate limits exist on the chat endpoint only.
+- A web app in `web/` (React), built into static files that the same service serves: sign-up and sign-in with a profile, the conversation, result lists, the order ticket, review and place, the second confirmation, order tracking and cancelling. See "The web app" below.
+
+What has and has not been checked: the web app has been walked through in a browser (1280 px and 390 px wide) against a local server, with a stand-in for the model provider. It is not on the live server yet. The assistant's model client has not yet been run against the real provider API, so the assistant is switched off on the live server. Rate limits exist on the chat endpoint only.
 
 ## Live server
 
@@ -92,7 +94,19 @@ What code decides, not the model:
 
 Events on the stream: `cart`, `tool_start`, `tool_end`, `results`, `text`, `confirmation_required`, `order`, `error`, `done`.
 
-To switch the assistant on, set `OPENAI_API_KEY` (see `.env.example`). Without it everything else works and `POST /api/chat` answers that the assistant is off.
+To switch the assistant on, set `OPENAI_API_KEY` (see `.env.example`). Without it everything else works and `POST /api/chat` answers that the assistant is off. `OPENAI_BASE_URL` points the client at another address that speaks the same API.
+
+## The web app
+
+One screen: the conversation on the left, the **order ticket** on the right (on a phone, behind a bar above the message box). Chat and buttons change the same cart on the server, and the ticket always shows the server's version of it.
+
+- **The app renders; the server decides.** The browser never adds up a total, never decides whether a dish is allowed and never guesses an order's status. A dish the server marks as not orderable is shown with the server's reason and has no Add button. Allergen lines say what the restaurant lists ("No listed peanut · lists dairy") and nothing more.
+- **Changing a quantity** shows the new number at once and a placeholder where the total was, until the server answers. If the server refuses, the number goes back and the server's reason is shown next to the line.
+- **Review, then place.** "Review order" asks the server to check the whole order again. The button that places it carries the server's total. A review belongs to one version of the cart: any change takes it off the screen and asks for a new one. An order above the usual budget, or above ₹2,000, is asked about a second time, with the keyboard focus on "Go back to my order".
+- **"Order placed" appears only when the server has returned an order.** The status steps come from the server and are asked for again every five seconds while the order is on its way. Cancel is offered only while the server says it is possible.
+- **While the assistant works** the person sees which step it is on; afterwards one line opens the list of tool calls, including refused ones with the server's code. Stop ends a reply; whatever was changed before that is read back from the server.
+- **Keyboard and screen readers.** Everything is reachable by keyboard, dialogs use the browser's own `<dialog>` (focus stays inside, Escape closes, focus returns to the button that opened it), changes to the order are announced in a live region, and motion is switched off when the device asks for less.
+- The sign-in token is kept in memory and in `sessionStorage`, and travels only in the `Authorization` header. The page is served with a content security policy that allows scripts, styles, fonts and requests from its own origin only.
 
 ## Run it locally
 
@@ -101,8 +115,11 @@ Requires Node.js 24.12 or newer. No database server is needed: without `DATABASE
 ```bash
 npm ci
 cp .env.example .env      # optional
+npm run build             # builds the web app into web/dist (skip it and the API and /mcp still work)
 npm run dev               # http://127.0.0.1:3000
 ```
+
+When working on the web app, `npm run dev:web` serves it from Vite on port 5173 with live reload and passes `/api` calls to the server on port 3000.
 
 Try it:
 
@@ -141,7 +158,7 @@ Both files are validated in full before anything is written; a problem is report
 
 ```bash
 npm run lint        # Biome: lint and format check
-npm run typecheck   # TypeScript, no emit
+npm run typecheck   # TypeScript, no emit: the server and tests, then the web app
 npm test            # Vitest on embedded Postgres
 npm run check       # all three
 ```
@@ -163,6 +180,7 @@ src/
   mcp/       MCP entry function, tool wrapper, tools
   http/      Express app
 drizzle/     SQL migrations (generated from src/db/schema.ts)
+web/         the web app: src/lib (server client, stream reader, wording), src/state (order and chat state), src/components (screens)
 tests/       automated tests
 scripts/     migrate, seed, smoke test
 docs/        design decisions

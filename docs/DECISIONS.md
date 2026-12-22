@@ -141,3 +141,28 @@ Decisions that shaped the code in this repository, with the reason for each. Onl
 | One account may use at most a tenth of the day's tokens | Registration is open, so without a share one account could switch the assistant off for everyone until the next day. |
 | The chat is for web accounts only, with a per-user message limit in memory and a daily token cap in the database | The model costs money and the link is public. The message limit can live in memory because the service is one process; the daily total must survive a restart. |
 | The request log takes the path before routing | Inside a mounted router Express shortens `req.path`, so the same route was logged under two names depending on where the response ended. |
+| The model client's address is configurable (`OPENAI_BASE_URL`) | Any service that speaks the same HTTP API can be used without a code change, and the whole app can be run locally against a stand-in. |
+
+## Web app
+
+| Decision | Why |
+|---|---|
+| The web app is built to static files and served by the same Node service | One deployment and one origin: no cross-origin rules to get wrong, and the token never leaves the origin that issued it. Without a build the API and `/mcp` still work. |
+| React 19, built with Vite (`vite`, `@vitejs/plugin-react`) | The screen is one cart shown in several places (result rows, ticket, review card, order bar) that must all change together when the server answers; a component model with one state does that without hand-written DOM updates. Vite is already present as the test runner's engine, so the build adds a plugin, not a second toolchain. |
+| Tailwind 4 (`tailwindcss`, `@tailwindcss/vite`) with its default palette switched off | The design has a fixed set of colours, sizes and one shadow. They are declared once as tokens; because the default palette is removed, a colour outside the design cannot be used by accident. |
+| `lucide-react` for icons | One consistent outline set; only the icons that are imported end up in the bundle. |
+| `@fontsource-variable/inter` and `@fontsource-variable/fraunces` | The two typefaces are served from our own origin. No request goes to a font service, and the content security policy can stay at "own origin only". |
+| All of the above are development dependencies | They are compiled into `web/dist` at build time. The running server imports none of them. |
+| No component library; dialogs are the browser's `<dialog>` element | `showModal()` already keeps focus inside, closes on Escape and returns focus to the opener. The few components needed (button, notice, stepper, dialog) are short enough to read in full. |
+| The browser never computes a total, a verdict on a dish or an order status | Those are the server's rules. A second copy in the browser could disagree with them; showing the server's answer cannot. The one helper that combines the profile with the order's extra rules is used for wording only. |
+| Everything the ticket shows lives in one reducer; buttons and chat events both end there | A change made by typing and the same change made by a button produce the same screen, and each rule for what the ticket shows is one case that can be tested without a browser. |
+| A review is dropped the moment the cart version differs from the one it was made for | The server would refuse that confirmation as stale anyway. Removing the button first means the person is never offered a total that is no longer true. |
+| The second confirmation is a block inside the review, not a pop-up, and focus goes to "Go back to my order" | The order, its total and the reason for asking stay visible together. A key pressed out of habit lands on the choice that orders nothing. |
+| A new quantity is shown at once, the totals wait for the server, and a refusal puts the old number back with the server's reason | The press feels immediate, but no amount of money is ever shown that the server did not compute. |
+| After a stopped or interrupted reply the app asks the server for the cart and the newest order | A tool may have run before the connection closed, including the one that places an order after a typed "yes". The app shows what the server says happened instead of assuming nothing did. |
+| The chat stream is read with `fetch` and a stream reader, not `EventSource` | `EventSource` can only send a GET with no headers, so the token would have to go in the address. `fetch` sends a POST with the `Authorization` header and can be cancelled by the Stop button. |
+| Order status is asked for every five seconds while an order is on its way | Status is computed by the server on each read. Polling one small route needs no second long-lived connection, and it stops when the order is delivered or cancelled. |
+| The token is kept in memory and `sessionStorage` | It survives a reload and is gone when the tab closes. It is never placed in an address, where it would reach logs and history. |
+| The page is served with a content security policy: own origin only, no framing | A script injected through any text could not load code or send data elsewhere, and inline scripts and inline style blocks are refused. All catalogue and model text is rendered as text, never as HTML. |
+| The conversation scrolls to a new message, then keeps the start of the reply in view | A list of results is read from its top. The log follows new content only until the person's own message reaches the top of the view, and stops following as soon as they scroll. |
+| `npm run typecheck` checks the config files by name | A stray local `.ts` file in the project folder cannot make the check differ from what the repository contains. |
