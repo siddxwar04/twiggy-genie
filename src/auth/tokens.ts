@@ -18,6 +18,8 @@ export interface AuthUser {
   diet: Diet;
   allergens: Allergen[];
   unknownAllergens: string[];
+  /** What was assumed when the profile was read, one statement per line. */
+  profileNotes: string | null;
   city: string | null;
   budget: number | null;
 }
@@ -67,6 +69,7 @@ export async function authenticate(db: Db, token: string | null): Promise<AuthUs
       diet: users.diet,
       allergens: users.allergens,
       unknownAllergens: users.unknownAllergens,
+      profileNotes: users.profileNotes,
       city: users.city,
       budget: users.budget,
     })

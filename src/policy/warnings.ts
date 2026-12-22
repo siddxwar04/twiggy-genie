@@ -5,6 +5,7 @@ export const WARNING_CODES = [
   'ABOVE_2000',
   'OUTSIDE_PROFILE_CITY',
   'ALLERGEN_NOT_TRACKED',
+  'PROFILE_ADJUSTED',
   'NO_MATCHES',
 ] as const;
 export type WarningCode = (typeof WARNING_CODES)[number];
@@ -18,16 +19,29 @@ export interface Warning {
 /**
  * Warnings that follow from the profile alone and therefore appear on every result.
  * A user who named an allergen the catalogue does not track must be told that no dish
- * can be checked against it.
+ * can be checked against it; a caller whose profile was partly guessed must be told what
+ * was assumed, because the token response has no room to say so.
  */
-export function profileWarnings(profile: { unknownAllergens: string[] }): Warning[] {
-  if (profile.unknownAllergens.length === 0) return [];
-  return [
-    {
+export function profileWarnings(profile: {
+  unknownAllergens: string[];
+  profileNotes: string | null;
+}): Warning[] {
+  const warnings: Warning[] = [];
+  if (profile.unknownAllergens.length > 0) {
+    warnings.push({
       code: 'ALLERGEN_NOT_TRACKED',
       message:
         'The profile names an allergen that the catalogue does not track, so dishes cannot be checked against it. Ordering is blocked for this profile.',
       details: { untracked_allergens: profile.unknownAllergens },
-    },
-  ];
+    });
+  }
+  if (profile.profileNotes) {
+    warnings.push({
+      code: 'PROFILE_ADJUSTED',
+      message:
+        'Part of the profile sent for this token was not understood exactly. Check the profile in this result; what was assumed is listed in details.notes.',
+      details: { notes: profile.profileNotes.split('\n') },
+    });
+  }
+  return warnings;
 }

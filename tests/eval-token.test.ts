@@ -184,4 +184,33 @@ describe('POST /api/eval/token', () => {
       expect.objectContaining({ code: 'ALLERGEN_NOT_TRACKED', details: { untracked_allergens: ['sesame'] } }),
     ]);
   });
+
+  it('has no warning for the documented profile', async () => {
+    const token = await app.mintToken(EXAMPLE_PROFILE);
+    const result = await callToolRaw(app.baseUrl, token, 'view_cart');
+    expect(result.structuredContent.warnings).toEqual([]);
+  });
+
+  it('tells the caller on every result what was assumed about a profile it could not read exactly', async () => {
+    const vegan = await callToolRaw(app.baseUrl, await app.mintToken({ diet: 'vegan' }), 'view_cart');
+    expect(vegan.structuredContent.profile).toMatchObject({ diet: 'veg', allergens: ['dairy', 'egg'] });
+    expect(vegan.structuredContent.warnings).toEqual([
+      expect.objectContaining({
+        code: 'PROFILE_ADJUSTED',
+        details: { notes: [expect.stringMatching(/vegan/)] },
+      }),
+    ]);
+
+    const misKeyed = await callToolRaw(
+      app.baseUrl,
+      await app.mintToken({ vegetarian: true, budget: 'five hundred' }),
+      'view_cart',
+    );
+    expect(misKeyed.structuredContent.profile.diet).toBe('nonveg');
+    expect(misKeyed.structuredContent.warnings[0].code).toBe('PROFILE_ADJUSTED');
+    expect(misKeyed.structuredContent.warnings[0].details.notes).toEqual([
+      expect.stringMatching(/budget was not understood/),
+      expect.stringMatching(/no diet or allergens field was recognised.*vegetarian/),
+    ]);
+  });
 });
