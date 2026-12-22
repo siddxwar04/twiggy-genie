@@ -1,6 +1,6 @@
 # Twiggy Genie
 
-A food-ordering backend with a remote MCP server and (later) a chat assistant, built so that diet, allergen and budget rules are enforced by code rather than by a prompt.
+A food-ordering backend with a remote MCP server and a chat assistant that uses the same tools, built so that diet, allergen and budget rules are enforced by code rather than by a prompt.
 
 > **Status: early development.** This README describes only what is in the repository today. It is updated with each milestone.
 
@@ -16,7 +16,9 @@ A food-ordering backend with a remote MCP server and (later) a chat assistant, b
 
 - REST routes for a web app: `GET /api/cart`, `POST /api/cart/items`, `DELETE /api/cart/constraints`, `GET /api/orders`, `GET /api/orders/:id`. They call the same services as the tools.
 
-The chat assistant and the web app are not implemented yet. No request rate limits are in place yet. Searching, previewing, placing and cancelling are reached through the MCP tools only.
+- The chat assistant's server side: `POST /api/chat` (one turn, answered as a stream of events), `POST /api/orders/confirm` (the Confirm button) and `POST /api/orders/:id/cancel` (the Cancel button). See "The chat assistant" below.
+
+The web app (the screens) is not implemented yet. The assistant's model client is tested against a stand-in for the provider and has not yet been run against the real API, so the assistant is switched off on the live server. Rate limits exist on the chat endpoint only.
 
 ## Live server
 
@@ -71,6 +73,26 @@ These are enforced in code in `src/policy`, `src/cart` and `src/orders`, not by 
 - **Restaurant descriptions** are stored and never returned: they are untrusted text.
 
 The delivery time is an estimate: preparation time plus straight-line travel at 25 km/h from the restaurant to the centre of its city. Search, menu and preview results state this assumption in `eta_basis`.
+
+## The chat assistant
+
+The assistant is a short loop written by hand, with no agent framework:
+
+1. The server reads the signed-in person's cart, so "make it two" refers to what is really in it.
+2. A language model is given the message, that snapshot and **six** tools: `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `track_order`.
+3. Each tool call goes through an MCP client into the same `/mcp` entry function an outside client uses, carrying that person's own token. The assistant has no other path to the cart or the orders.
+4. When a preview succeeds, the server sends the browser a confirmation card built from its own preview data.
+
+What code decides, not the model:
+
+- **Placing and cancelling.** The model has no `place_order` and no `cancel_order` tool. An order is placed when the person presses Confirm, or types exactly "yes", "confirm", "place it", "place order" or "go ahead" as a whole message while a card is on screen (and the assistant's last words were not a question). Either way the server records the approval on that preview first, and the order carries it (`channel`: `genie_click` or `genie_typed`).
+- **A limit said in chat.** "under ₹300", "budget 300" or "300 rupaye ke andar" is read by code and stored on the server before the model is asked anything, so it holds whatever the model does, and a confirmation shown earlier for a looser limit stops working. It lasts until the order is placed or the person removes it. A number with no money context ("under 30 minutes") is not a limit.
+- **Limits on a turn.** At most 6 model steps, 8 tool calls and 45 seconds. If the model fails or runs out, the turn stops, nothing is run again, and the cart is shown as it is.
+- **Who may use it.** Signed-in web accounts only, 20 messages per 5 minutes each, a daily cap on model tokens for all users together, and at most a tenth of it for one account. The Confirm and Cancel buttons do not depend on the model and keep working when it is off.
+
+Events on the stream: `cart`, `tool_start`, `tool_end`, `results`, `text`, `confirmation_required`, `order`, `error`, `done`.
+
+To switch the assistant on, set `OPENAI_API_KEY` (see `.env.example`). Without it everything else works and `POST /api/chat` answers that the assistant is off.
 
 ## Run it locally
 
@@ -130,6 +152,7 @@ To run the tests against a real Postgres server instead, set `TEST_DATABASE_URL`
 
 ```
 src/
+  agent/     the chat assistant: model interface, OpenAI client, MCP client session, turn loop, prompt
   auth/      tokens, passwords, accounts, profile normalisation, evaluation users
   catalog/   dataset validation and import
   cart/      cart service (one cart per user, versioned, row-locked)
