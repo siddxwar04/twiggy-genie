@@ -12,3 +12,7 @@ export type City = (typeof CITIES)[number];
 
 export const TOKEN_KINDS = ['web', 'eval'] as const;
 export type TokenKind = (typeof TOKEN_KINDS)[number];
+
+// How the dataset labels a dish. A diet is a rule over these labels; see src/policy.
+export const VEG_TYPES = ['veg', 'egg', 'nonveg'] as const;
+export type VegType = (typeof VEG_TYPES)[number];

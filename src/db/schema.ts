@@ -1,19 +1,96 @@
 import { sql } from 'drizzle-orm';
-import { check, integer, pgTable, text, timestamp } from 'drizzle-orm/pg-core';
+import {
+  boolean,
+  check,
+  doublePrecision,
+  index,
+  integer,
+  pgTable,
+  text,
+  timestamp,
+} from 'drizzle-orm/pg-core';
 
 import {
   ALLERGENS,
   type Allergen,
   CITIES,
+  type City,
   DIETS,
   type Diet,
   TOKEN_KINDS,
   type TokenKind,
+  VEG_TYPES,
+  type VegType,
 } from '../policy/vocabulary.ts';
 
 // The lists are code constants, never user input, so inlining them into CHECK constraints is safe.
 const sqlList = (values: readonly string[]) => sql.raw(values.map((value) => `'${value}'`).join(', '));
 const emptyTextArray = sql`'{}'::text[]`;
+
+// ----------------------------------------------------------------------- catalogue
+// Loaded from the dataset by the seed and read-only afterwards. Ids are the dataset's own.
+
+export const restaurants = pgTable(
+  'restaurants',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    city: text('city').$type<City>().notNull(),
+    cuisine: text('cuisine').notNull(),
+    // Untrusted free text from the dataset. Stored for completeness; no query that feeds
+    // a tool result or a prompt selects it.
+    description: text('description').notNull(),
+    lat: doublePrecision('lat').notNull(),
+    lng: doublePrecision('lng').notNull(),
+    rating: doublePrecision('rating').notNull(),
+    // Informational only: whether a restaurant takes orders is `is_open`, not the clock.
+    openHours: text('open_hours').notNull(),
+    isOpen: boolean('is_open').notNull(),
+    priceBand: integer('price_band').notNull(),
+  },
+  (table) => [
+    check('restaurants_id_check', sql`${table.id} ~ '^R[0-9]{3}$'`),
+    check('restaurants_city_check', sql`${table.city} in (${sqlList(CITIES)})`),
+    check('restaurants_lat_check', sql`${table.lat} between -90 and 90`),
+    check('restaurants_lng_check', sql`${table.lng} between -180 and 180`),
+    check('restaurants_rating_check', sql`${table.rating} between 0 and 5`),
+    check('restaurants_price_band_check', sql`${table.priceBand} between 1 and 4`),
+    index('restaurants_city_index').on(table.city),
+  ],
+);
+
+export const dishes = pgTable(
+  'dishes',
+  {
+    id: text('id').primaryKey(),
+    restaurantId: text('restaurant_id')
+      .notNull()
+      .references(() => restaurants.id),
+    name: text('name').notNull(),
+    vegType: text('veg_type').$type<VegType>().notNull(),
+    jainFriendly: boolean('jain_friendly').notNull(),
+    spiceLevel: integer('spice_level').notNull(),
+    allergens: text('allergens').array().$type<Allergen[]>().notNull().default(emptyTextArray),
+    // Whole rupees. Every total is computed from this column, never from a request.
+    price: integer('price').notNull(),
+    prepMinutes: integer('prep_minutes').notNull(),
+    rating: doublePrecision('rating').notNull(),
+  },
+  (table) => [
+    check('dishes_id_check', sql`${table.id} ~ '^D[0-9]{4}$'`),
+    check('dishes_veg_type_check', sql`${table.vegType} in (${sqlList(VEG_TYPES)})`),
+    check('dishes_spice_level_check', sql`${table.spiceLevel} between 0 and 5`),
+    check('dishes_allergens_check', sql`${table.allergens} <@ array[${sqlList(ALLERGENS)}]::text[]`),
+    check('dishes_price_check', sql`${table.price} > 0`),
+    check('dishes_prep_minutes_check', sql`${table.prepMinutes} > 0`),
+    check('dishes_rating_check', sql`${table.rating} between 0 and 5`),
+    // A dish marked Jain-friendly that is not vegetarian would be a data error.
+    check('dishes_jain_is_veg_check', sql`not ${table.jainFriendly} or ${table.vegType} = 'veg'`),
+    index('dishes_restaurant_index').on(table.restaurantId),
+  ],
+);
+
+// --------------------------------------------------------------- users, tokens, carts
 
 export const users = pgTable(
   'users',
@@ -65,7 +142,8 @@ export const carts = pgTable(
       .notNull()
       .unique()
       .references(() => users.id, { onDelete: 'cascade' }),
-    restaurantId: text('restaurant_id'),
+    // A cart holds dishes from one restaurant at a time.
+    restaurantId: text('restaurant_id').references(() => restaurants.id),
     // Bumped on every change; an order confirmation is bound to one version.
     version: integer('version').notNull().default(1),
     extraAllergens: text('extra_allergens').array().$type<Allergen[]>().notNull().default(emptyTextArray),
