@@ -81,11 +81,13 @@ export interface DietReading {
   diet: Diet;
   /** What was guessed, if anything. */
   note: string | null;
+  /** False when the text matched no diet and the strictest one was assumed. */
+  recognised: boolean;
   /** Tracked allergens that the diet text itself rules out ("vegetarian, no peanuts"). */
   excludes: Allergen[];
 }
 
-const NOTHING_STATED: DietReading = { diet: 'nonveg', note: null, excludes: [] };
+const NOTHING_STATED: DietReading = { diet: 'nonveg', note: null, recognised: true, excludes: [] };
 
 export function normaliseDiet(value: unknown): DietReading {
   if (value === null || value === undefined) return NOTHING_STATED;
@@ -96,22 +98,26 @@ export function normaliseDiet(value: unknown): DietReading {
   if (EATS_EVERYTHING.test(stem)) return NOTHING_STATED;
   // A restriction written into the diet text must not be lost just because it is in the wrong field.
   const excludes = allergensNamedIn(text);
-  if (stem.includes('jain')) return { diet: 'jain', note: null, excludes };
+  if (stem.includes('jain')) return { diet: 'jain', note: null, recognised: true, excludes };
   // "Egg" widens a vegetarian diet, so it is accepted only when nothing in the text negates it.
-  if (stem.includes('egg') && !isNegated(text)) return { diet: 'eggetarian', note: null, excludes };
+  if (stem.includes('egg') && !isNegated(text)) {
+    return { diet: 'eggetarian', note: null, recognised: true, excludes };
+  }
   if (stem.includes('vegan')) {
     return {
       diet: 'veg',
       note: 'diet "vegan" is not a tracked diet: it is treated as veg, and dishes listing dairy or egg are excluded',
+      recognised: true,
       excludes: ALLERGENS.filter(
         (allergen) => allergen === 'dairy' || allergen === 'egg' || excludes.includes(allergen),
       ),
     };
   }
-  if (/^veg(etarian)?s?$/.test(stem)) return { diet: 'veg', note: null, excludes };
+  if (/^veg(etarian)?s?$/.test(stem)) return { diet: 'veg', note: null, recognised: true, excludes };
   return {
     diet: 'veg',
     note: `diet "${clean(text, 60)}" was not matched exactly and is treated as veg, the stricter reading`,
+    recognised: false,
     excludes,
   };
 }

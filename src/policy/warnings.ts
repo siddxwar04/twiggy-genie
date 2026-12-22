@@ -31,7 +31,7 @@ export function profileWarnings(profile: {
     warnings.push({
       code: 'ALLERGEN_NOT_TRACKED',
       message:
-        'The profile names an allergen that the catalogue does not track, so dishes cannot be checked against it. Ordering is blocked for this profile.',
+        'The profile names an allergen that the catalogue does not track. Search, menu and cart results are checked against the tracked allergens only, NOT against this one, and preview_order and place_order refuse until the profile lists only tracked allergens.',
       details: { untracked_allergens: profile.unknownAllergens },
     });
   }

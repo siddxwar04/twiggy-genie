@@ -75,6 +75,7 @@ describe('normaliseDiet', () => {
     expect(normaliseDiet('vegan')).toEqual({
       diet: 'veg',
       note: expect.stringMatching(/vegan.*dairy or egg/),
+      recognised: true,
       excludes: ['dairy', 'egg'],
     });
   });
@@ -88,7 +89,7 @@ describe('normaliseDiet', () => {
     'No preference',
     'anything',
   ])('accepts %j as an exact way of saying nonveg', (input) => {
-    expect(normaliseDiet(input)).toEqual({ diet: 'nonveg', note: null, excludes: [] });
+    expect(normaliseDiet(input)).toEqual({ diet: 'nonveg', note: null, recognised: true, excludes: [] });
   });
 
   it.each(['Non Vegetarian food', 'non-veg, no egg', 'non-veg but no beef', 'anything veg'])(
@@ -96,6 +97,7 @@ describe('normaliseDiet', () => {
     (input) => {
       expect(normaliseDiet(input).diet).toBe('veg');
       expect(normaliseDiet(input).note).toMatch(/stricter reading/);
+      expect(normaliseDiet(input).recognised).toBe(false);
     },
   );
 
