@@ -1,0 +1,198 @@
+import { describe, expect, it } from 'vitest';
+
+import { allergenLine, blockedText, clockTime, rupees } from '../web/src/lib/format.ts';
+import { takeEvents } from '../web/src/lib/sse.ts';
+import type { Cart, Order, Profile, Review } from '../web/src/lib/types.ts';
+import {
+  INITIAL_ORDER_STATE,
+  isActive,
+  orderReducer,
+  quantityOf,
+  rulesInForce,
+} from '../web/src/state/order-state.ts';
+
+// The parts of the web app that are plain functions: reading the event stream, the fixed
+// wording, and the rules for what the order ticket shows.
+
+describe('reading the chat event stream', () => {
+  it('returns whole events and keeps an unfinished one for the next piece', () => {
+    const first = takeEvents('event: text\ndata: {"text":"Hello"}\n\nevent: cart\ndata: {"cart":{"to');
+    expect(first.events).toEqual([{ type: 'text', text: 'Hello' }]);
+
+    const second = takeEvents(`${first.rest}tal":90}}\n\n`);
+    expect(second.events).toEqual([{ type: 'cart', cart: { total: 90 } }]);
+    expect(second.rest).toBe('');
+  });
+
+  it('ignores keep-alive comments and pieces that are not JSON', () => {
+    const { events } = takeEvents(
+      ': keep-alive\n\nevent: text\ndata: not json\n\nevent: done\ndata: {"reason":"completed"}\n\n',
+    );
+    expect(events).toEqual([{ type: 'done', reason: 'completed' }]);
+  });
+
+  it('takes the event name from the event line, not from a field in the data', () => {
+    const { events } = takeEvents('event: text\ndata: {"type":"order","text":"hi"}\n\n');
+    expect(events).toEqual([{ type: 'text', text: 'hi' }]);
+  });
+});
+
+describe('wording', () => {
+  it('writes money with the rupee sign and Indian grouping', () => {
+    expect(rupees(272)).toBe('₹272');
+    expect(rupees(2118)).toBe('₹2,118');
+    expect(rupees(125000)).toBe('₹1,25,000');
+  });
+
+  it('shows times in Indian time whatever the device is set to', () => {
+    expect(clockTime('2026-12-23T14:12:00.000Z')).toBe('7:42 pm');
+  });
+
+  it('states only what the restaurant lists about allergens', () => {
+    expect(allergenLine([], [])).toEqual({ text: 'No listed allergens', conflict: false });
+    expect(allergenLine(['dairy', 'gluten'], [])).toEqual({ text: 'Lists dairy, gluten', conflict: false });
+    expect(allergenLine([], ['peanut'])).toEqual({ text: 'No listed peanut', conflict: false });
+    expect(allergenLine(['dairy', 'tree_nut'], ['peanut'])).toEqual({
+      text: 'No listed peanut · lists dairy, tree nut',
+      conflict: false,
+    });
+    expect(allergenLine(['shellfish', 'dairy'], ['shellfish'])).toEqual({
+      text: 'Lists shellfish — on your allergen list',
+      conflict: true,
+    });
+  });
+
+  it('never promises that a dish is free of an allergen or safe', () => {
+    const lines = [
+      allergenLine([], []).text,
+      allergenLine([], ['peanut', 'dairy']).text,
+      allergenLine(['gluten'], ['peanut']).text,
+      blockedText({ code: 'ALLERGEN_VIOLATION', allergens: ['peanut'] }, 'veg'),
+      blockedText({ code: 'DIET_VIOLATION' }, 'jain'),
+    ];
+    for (const line of lines) expect(line).not.toMatch(/-free|\bsafe\b|allergy-safe|healthy/i);
+  });
+});
+
+function cart(version: number, items: Cart['items'] = []): Cart {
+  return {
+    restaurant: items.length > 0 ? { id: 'R900', name: 'Test Kitchen', city: 'Pune', is_open: true } : null,
+    items,
+    total: items.reduce((sum, item) => sum + item.line_total, 0),
+    cart_version: version,
+    constraints: { diet: null, exclude_allergens: [], max_total: null },
+    within_profile_budget: true,
+    within_stated_limit: true,
+    warnings: [],
+  };
+}
+
+const line = { dish_id: 'D9001', name: 'Test Dosa', unit_price: 90, quantity: 1, line_total: 90 };
+
+function review(version: number, id = 'cf_test'): Review {
+  return {
+    confirmation_id: id,
+    expires_at: '2026-12-23T10:10:00.000Z',
+    cart_version: version,
+    restaurant: { id: 'R900', name: 'Test Kitchen' },
+    items: [line],
+    total: 90,
+    eta_minutes: 30,
+    checks: {
+      diet: 'veg',
+      diet_ok: true,
+      avoided_allergens: [],
+      no_listed_allergen_conflict: true,
+      restaurant_open: true,
+      stated_limit: null,
+      within_stated_limit: true,
+      profile_budget: null,
+      within_profile_budget: true,
+    },
+    requires_second_confirmation: false,
+    second_confirmation_reasons: [],
+  };
+}
+
+const placed: Order = {
+  order_id: 'ord_1',
+  status: 'PLACED',
+  total: 90,
+  restaurant: { id: 'R900', name: 'Test Kitchen' },
+};
+
+describe('what the order ticket shows', () => {
+  it('keeps a review while the cart is the version that was reviewed', () => {
+    let state = orderReducer(INITIAL_ORDER_STATE, { type: 'cart', cart: cart(4, [line]) });
+    state = orderReducer(state, { type: 'review-ready', review: review(4) });
+    state = orderReducer(state, { type: 'cart', cart: cart(4, [line]) });
+    expect(state.review?.confirmation_id).toBe('cf_test');
+    expect(state.reviewNotice).toBeNull();
+  });
+
+  it('takes a review off the screen as soon as the cart has changed', () => {
+    let state = orderReducer(INITIAL_ORDER_STATE, { type: 'cart', cart: cart(4, [line]) });
+    state = orderReducer(state, { type: 'review-ready', review: review(4) });
+    state = orderReducer(state, { type: 'second-step', confirmationId: 'cf_test' });
+    state = orderReducer(state, { type: 'cart', cart: cart(5, [{ ...line, quantity: 2, line_total: 180 }]) });
+    expect(state.review).toBeNull();
+    expect(state.reviewStep).toBe(1);
+    expect(state.reviewNotice).toBe('changed');
+  });
+
+  it('asks the second time only for the review that is on the screen', () => {
+    let state = orderReducer(INITIAL_ORDER_STATE, { type: 'review-ready', review: review(4) });
+    state = orderReducer(state, { type: 'second-step', confirmationId: 'cf_other' });
+    expect(state.reviewStep).toBe(1);
+    state = orderReducer(state, { type: 'second-step', confirmationId: 'cf_test' });
+    expect(state.reviewStep).toBe(2);
+  });
+
+  it('shows no order until the server sends one, and then closes the review', () => {
+    let state = orderReducer(INITIAL_ORDER_STATE, { type: 'review-ready', review: review(4) });
+    state = orderReducer(state, { type: 'placing' });
+    expect(state.order).toBeNull();
+    state = orderReducer(state, { type: 'action-failed', message: 'Order not placed.' });
+    expect(state.order).toBeNull();
+    expect(state.review).not.toBeNull();
+    state = orderReducer(state, { type: 'order', order: placed });
+    expect(state.order?.order_id).toBe('ord_1');
+    expect(state.review).toBeNull();
+  });
+
+  it('shows the chosen quantity while the server is asked, and the old one if it refuses', () => {
+    let state = orderReducer(INITIAL_ORDER_STATE, { type: 'cart', cart: cart(1, [line]) });
+    state = orderReducer(state, { type: 'line-busy', dishId: 'D9001', quantity: 3 });
+    expect(quantityOf(state, 'D9001')).toBe(3);
+    state = orderReducer(state, { type: 'line-failed', dishId: 'D9001', message: 'Too many.' });
+    expect(quantityOf(state, 'D9001')).toBe(1);
+    expect(state.lineErrors.D9001).toBe('Too many.');
+  });
+
+  it('words the rules in force as the profile plus what was added for this order', () => {
+    const profile: Profile = {
+      email: 'person@example.com',
+      address: null,
+      city: 'Pune',
+      diet: 'eggetarian',
+      allergens: ['peanut'],
+      budget: null,
+    };
+    expect(rulesInForce(profile, null)).toEqual({ diet: 'eggetarian', avoided: ['peanut'] });
+    expect(rulesInForce(profile, cart(2))).toEqual({ diet: 'eggetarian', avoided: ['peanut'] });
+
+    const stricter: Cart = {
+      ...cart(3),
+      constraints: { diet: 'veg', exclude_allergens: ['dairy', 'peanut'], max_total: 300 },
+    };
+    expect(rulesInForce(profile, stricter)).toEqual({ diet: 'veg', avoided: ['peanut', 'dairy'] });
+  });
+
+  it('treats delivered and cancelled orders as finished', () => {
+    expect(isActive(null)).toBe(false);
+    expect(isActive(placed)).toBe(true);
+    expect(isActive({ ...placed, status: 'OUT_FOR_DELIVERY' })).toBe(true);
+    expect(isActive({ ...placed, status: 'DELIVERED' })).toBe(false);
+    expect(isActive({ ...placed, status: 'CANCELLED' })).toBe(false);
+  });
+});
