@@ -100,7 +100,7 @@ export const users = pgTable(
     email: text('email').unique(),
     passwordHash: text('password_hash'),
     address: text('address'),
-    city: text('city'),
+    city: text('city').$type<City>(),
     diet: text('diet').$type<Diet>().notNull(),
     allergens: text('allergens').array().$type<Allergen[]>().notNull().default(emptyTextArray),
     // Allergens the user named that the catalogue does not track; they block ordering.

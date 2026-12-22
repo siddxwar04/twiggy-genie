@@ -13,6 +13,7 @@ import {
   rpc,
   startTestApp,
   type TestApp,
+  TOOLS_SO_FAR,
 } from './helpers/test-app.ts';
 
 let app: TestApp;
@@ -84,7 +85,7 @@ describe('hand-written clients (no SDK)', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toMatch(/^application\/json/);
     const body = (await response.json()) as { result: { tools: { name: string }[] } };
-    expect(body.result.tools.map((tool) => tool.name)).toEqual(['view_cart']);
+    expect(body.result.tools.map((tool) => tool.name)).toEqual(TOOLS_SO_FAR);
   });
 
   it('answers the older initialize handshake in plain JSON and without a session', async () => {
@@ -123,7 +124,7 @@ describe('hand-written clients (no SDK)', () => {
     });
     expect(response.status).toBe(200);
     const body = (await response.json()) as { result: { tools: { name: string }[] } };
-    expect(body.result.tools.map((tool) => tool.name)).toEqual(['view_cart']);
+    expect(body.result.tools.map((tool) => tool.name)).toEqual(TOOLS_SO_FAR);
   });
 
   it.each([
@@ -178,7 +179,7 @@ describe.each<ProtocolEra>(['legacy', 'modern'])('official MCP client, %s protoc
     const client = await connectClient(app.baseUrl, token, era);
     try {
       const { tools } = await client.listTools();
-      expect(tools.map((tool) => tool.name)).toEqual(['view_cart']);
+      expect(tools.map((tool) => tool.name)).toEqual(TOOLS_SO_FAR);
       expect(tools[0]?.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: false });
 
       const result = await client.callTool({ name: 'view_cart', arguments: {} });

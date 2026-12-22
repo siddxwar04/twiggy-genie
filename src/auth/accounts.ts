@@ -120,7 +120,7 @@ export async function getProfile(db: Db, user: AuthUser): Promise<Profile> {
     .where(eq(users.id, user.id))
     .limit(1);
   if (!row) throw new AppError('NOT_FOUND', 'No such user.');
-  return { ...row, city: row.city as City | null };
+  return row;
 }
 
 /**

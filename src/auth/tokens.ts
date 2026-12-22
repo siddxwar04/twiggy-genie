@@ -4,7 +4,7 @@ import { and, eq, gt } from 'drizzle-orm';
 
 import type { Db } from '../db/client.ts';
 import { authTokens, users } from '../db/schema.ts';
-import type { Allergen, Diet, TokenKind } from '../policy/vocabulary.ts';
+import type { Allergen, City, Diet, TokenKind } from '../policy/vocabulary.ts';
 
 const TOKEN_PREFIX = 'tg_';
 const WEB_TOKEN_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
@@ -20,7 +20,7 @@ export interface AuthUser {
   unknownAllergens: string[];
   /** What was assumed when the profile was read, one statement per line. */
   profileNotes: string | null;
-  city: string | null;
+  city: City | null;
   budget: number | null;
 }
 

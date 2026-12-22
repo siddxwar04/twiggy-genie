@@ -4,6 +4,8 @@ import type { AuthUser } from '../auth/tokens.ts';
 import type { Db } from '../db/client.ts';
 import { carts } from '../db/schema.ts';
 import { newId } from '../ids.ts';
+import type { ConstraintRequest } from '../policy/requested-constraints.ts';
+import { type CartExtras, type Constraints, effectiveConstraints, tightenExtras } from '../policy/rules.ts';
 import type { Allergen, Diet } from '../policy/vocabulary.ts';
 import type { Warning } from '../policy/warnings.ts';
 
@@ -42,6 +44,28 @@ async function ensureCart(db: Db, userId: string) {
   const cart = rows[0];
   if (!cart) throw new Error('cart row missing after insert');
   return cart;
+}
+
+/**
+ * The limits in force for one read-only call (a search or a menu): the profile, plus what
+ * the cart already stores for this order, plus what this call asks for. Nothing is saved.
+ */
+export async function constraintsForCall(
+  db: Db,
+  user: AuthUser,
+  request: ConstraintRequest,
+): Promise<Constraints> {
+  const rows = await db
+    .select({
+      stricterDiet: carts.stricterDiet,
+      extraAllergens: carts.extraAllergens,
+      statedMaxTotal: carts.statedMaxTotal,
+    })
+    .from(carts)
+    .where(eq(carts.userId, user.id))
+    .limit(1);
+  const stored: CartExtras = rows[0] ?? { stricterDiet: null, extraAllergens: [], statedMaxTotal: null };
+  return effectiveConstraints(user, tightenExtras(stored, request.requested).extras);
 }
 
 /** The caller's own cart. The user comes from the token; there is no user id argument. */
