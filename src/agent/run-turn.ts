@@ -136,6 +136,8 @@ export const ORDER_FIELDS: readonly string[] = [
 const CONFIRMATION_FIELDS = [
   'confirmation_id',
   'expires_at',
+  // The browser compares this with the cart it shows: a different number means the card is out of date.
+  'cart_version',
   'restaurant',
   'items',
   'total',
@@ -364,6 +366,8 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
           'alternatives',
           'suggestions',
           'total_count',
+          'dish_count',
+          'orderable_count',
           'city',
         ]),
       });

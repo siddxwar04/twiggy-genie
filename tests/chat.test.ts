@@ -156,6 +156,8 @@ describe('one chat turn', () => {
     expect(card?.step).toBe(1);
     expect(card?.confirmation.confirmation_id).toMatch(/^cf_[A-Za-z0-9_-]{22}$/);
     expect(card?.confirmation).toMatchObject({ total: 90, requires_second_confirmation: false });
+    // The card names the cart version it was made for, so the browser can tell when it is out of date.
+    expect(card?.confirmation.cart_version).toBe(answer.of('cart').at(-1)?.cart.cart_version);
     expect(answer.of('done')[0]).toMatchObject({
       reason: 'completed',
       model: 'scripted-model',
