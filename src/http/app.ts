@@ -156,8 +156,7 @@ export function createApp(deps: AppDeps): { app: Express; close(): Promise<void>
       // The page may load scripts, styles and fonts from this server only, and may not be framed.
       res.setHeader(
         'content-security-policy',
-        "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
-          "base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+        "default-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
       );
       res.setHeader('x-content-type-options', 'nosniff');
       res.setHeader('referrer-policy', 'no-referrer');
