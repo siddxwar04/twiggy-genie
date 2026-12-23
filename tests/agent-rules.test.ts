@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { McpSession } from '../src/agent/mcp-session.ts';
 import { ModelError } from '../src/agent/model.ts';
 import { askedLastTurn, buildMessages, SYSTEM_PROMPT } from '../src/agent/prompt.ts';
@@ -274,6 +274,33 @@ describe('a turn that cannot finish', () => {
     expect(events.at(-1)?.type).toBe('done');
     // The cart was read at the start and shown again at the end; nothing else ran.
     expect(calls).toEqual(['view_cart', 'view_cart']);
+  });
+
+  it('the time limit fires a moment before the clock reaches the deadline: still TURN_TIMEOUT', async () => {
+    const { session } = fakeSession();
+    const slow = scriptedModel();
+    slow.complete = (request) =>
+      new Promise((_resolve, reject) => {
+        request.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+      });
+    // A timer may fire slightly early (seen on Linux). A clock that stands still makes that certain here.
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(performance.now());
+    const { events, emit } = collect();
+    try {
+      const summary = await runTurn(
+        { model: slow, session, limits: { maxSteps: 6, maxToolCalls: 8, turnMs: 60 } },
+        { history: [], text: 'a dosa' },
+        emit,
+      );
+
+      expect(summary.reason).toBe('timeout');
+      // Running out of time is not a failure of the model and must not be logged as one.
+      expect(summary.modelFailure).toBeNull();
+      expect(events.find((event) => event.type === 'error')).toMatchObject({ code: 'TURN_TIMEOUT' });
+      expect(doneEvents(events)).toHaveLength(1);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('a tool call that does not complete is reported to the model and never run a second time', async () => {

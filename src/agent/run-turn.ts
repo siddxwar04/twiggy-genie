@@ -387,8 +387,8 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
 
     steps += 1;
     let reply: Awaited<ReturnType<ChatModel['complete']>>;
+    const timeLeft = AbortSignal.timeout(Math.ceil(remaining));
     try {
-      const timeLeft = AbortSignal.timeout(Math.ceil(remaining));
       reply = await model.complete({
         messages,
         tools,
@@ -396,7 +396,9 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
       });
     } catch (error) {
       if (deps.signal?.aborted) return finish('stopped');
-      const timedOut = performance.now() >= deadline;
+      // The limit's own signal is asked, not only the clock: a timer may fire a moment before
+      // the clock reaches the deadline, and that is still a timeout, not a failure of the model.
+      const timedOut = timeLeft.aborted || performance.now() >= deadline;
       if (!timedOut) modelFailure = { status: error instanceof ModelError ? error.status : null };
       // A wrong key or a refused request will fail the same way again; a busy provider may not.
       const retryable = timedOut || !(error instanceof ModelError) || error.retryable;
