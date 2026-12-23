@@ -508,6 +508,25 @@ describe('the Confirm and Cancel buttons', () => {
     expect(await user.orderRows()).toHaveLength(1);
   });
 
+  it('invariant 9: five presses at the same moment give one order', async () => {
+    const { user, id } = await previewed();
+    const answers = await Promise.all(
+      Array.from({ length: 5 }, () => user.post('/orders/confirm', { confirmation_id: id })),
+    );
+
+    // A press that loses the race may be told "placed" (a replay) or "already used"; both name the one order.
+    expect(answers.some((answer) => answer.status === 200)).toBe(true);
+    for (const answer of answers) {
+      expect([200, 409]).toContain(answer.status);
+      if (answer.status === 409) expect(answer.body.error.code).toBe('CONFIRMATION_ALREADY_USED');
+    }
+    expect(new Set(answers.map((answer) => answer.body.order_id)).size).toBe(1);
+
+    const rows = await user.orderRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.humanApprovedAt).not.toBeNull();
+  });
+
   it('invariant 10: above ₹2,000 the first press places nothing and asks again', async () => {
     const { user, id } = await previewed(undefined, 'D9008', 2);
 
