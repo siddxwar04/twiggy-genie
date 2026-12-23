@@ -29,9 +29,33 @@ describe('a spending limit stated in chat is read by code', () => {
     expect(statedLimit(text)).toBe(expected);
   });
 
+  // Without a currency mark: people say "under 300" and mean rupees.
+  it.each([
+    ['something under 300', 300],
+    ['a sweet below 150', 150],
+    ['lunch under 250 that comes quickly', 250],
+    ['thali for two, not more than 400 please', 400],
+    ['max 500', 500],
+    ['dinner at most 350, and no onion', 350],
+    ['less than 200 for a snack', 200],
+    ['Under 300.', 300],
+    ['under 120, vegetarian', 120],
+    ['something spicy under 300 that arrives in 30 minutes', 300],
+  ])('%j → %i: a plain amount after a limit word is money', (text, expected) => {
+    expect(statedLimit(text)).toBe(expected);
+  });
+
   it.each([
     'under 30 minutes',
-    'something under 300',
+    'under 45',
+    'arrives in under 60',
+    'delivered in under 90 please',
+    'ready within 100',
+    'under 300 calories',
+    'under 100 each',
+    'max 300 samosas',
+    'a table for under 60 people',
+    'rated below 300',
     '2 plain dosas',
     'max 2 dishes',
     'spice level below 3',
@@ -47,7 +71,7 @@ describe('a spending limit stated in chat is read by code', () => {
     'dish D9001 under 5 minutes',
     'rating 4.5 max',
     '',
-  ])('%j is not a limit: there is no money context', (text) => {
+  ])('%j is not a limit: it is time, a count, or has no money context', (text) => {
     expect(statedLimit(text)).toBeNull();
   });
 

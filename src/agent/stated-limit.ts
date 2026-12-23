@@ -2,8 +2,12 @@
 // It is read here, by code, and stored on the server by the agent loop before the model
 // runs, so keeping it never depends on the model noticing it or remembering it.
 //
-// A number counts as a limit only with a money context: a currency mark next to it, or the
-// word "budget" in front of it. "Under 30 minutes" and "2 dosas" are never read as a limit.
+// A number counts as a limit with a money context: a currency mark next to it, or the word
+// "budget" in front of it. A plain number after a limit word ("under 300") also counts, as
+// people say it, unless it reads as time, a count or a rating. "Under 30 minutes", "max 2
+// dishes" and "2 dosas" are never read as a limit. When in doubt the stricter reading wins:
+// a wrongly read limit refuses some dishes and can be removed by the person; a missed one
+// would leave the limit to the model.
 
 /** Only this much of a message is read; the chat endpoint accepts no longer message anyway. */
 const CHARS_READ = 1000;
@@ -20,6 +24,50 @@ const WORD_BEFORE =
 const WORD_AFTER = /^[ \t]{0,2}(budget|max(?:imum)?|limit|ke andar|se kam|tak)\b/;
 const LOOK_BACK = 40;
 const LOOK_AHEAD = 16;
+
+// For a plain number with no currency mark ("under 300"):
+// "within" speaks of time as often as of money, so it still needs a currency mark.
+const WORDS_THAT_NEED_A_CURRENCY = new Set(['within']);
+// A smaller plain number is far more often minutes, a count or a level than rupees.
+const SMALLEST_PLAIN_LIMIT = 50;
+// What comes before the limit word when the number is a time or a rating: "arrives in under 60".
+const TIME_OR_RATING_BEFORE =
+  /\b(in|arriv\w*|deliver\w*|reach\w*|ready|eta|takes?|time|rated|rating)[ \t]{0,2}$/;
+// A word right after the number makes it a count ("max 300 samosas", "under 300 calories"),
+// unless it is one of these, which start a new part of the sentence.
+const WORDS_AFTER_AN_AMOUNT = new Set([
+  'that',
+  'which',
+  'and',
+  'or',
+  'but',
+  'for',
+  'from',
+  'in',
+  'with',
+  'without',
+  'please',
+  'pls',
+  'total',
+  'only',
+  'so',
+  'if',
+  'to',
+  'on',
+  'at',
+  'near',
+  'i',
+  'we',
+  'my',
+  'it',
+  'no',
+  'not',
+  'today',
+  'tonight',
+  'now',
+  'thanks',
+  'thank',
+]);
 
 const LARGEST_LIMIT = 10_000_000;
 
@@ -46,19 +94,29 @@ export function statedLimit(message: string): number | null {
     // A space is put in front so that a limit word at the very start has something before it.
     const before = ` ${text.slice(Math.max(0, start - LOOK_BACK), start)}`;
     const after = text.slice(start + whole.length, start + whole.length + LOOK_AHEAD);
-    const wordBefore = WORD_BEFORE.exec(before)?.[1];
+    const limitWord = WORD_BEFORE.exec(before);
+    const wordBefore = limitWord?.[1];
     const wordAfter = WORD_AFTER.exec(after)?.[1];
     const hasCurrency = Boolean(currencyBefore) || Boolean(currencyAfter);
+    const rupees = toRupees(digits, thousands !== undefined);
+    if (rupees === null) continue;
 
     // "under ₹300", "below 300 rupees", "budget 300"; or "₹300 budget", "300 rupaye ke andar".
-    // Without a currency mark only "budget <amount>" counts: "max 2 dishes" is a count.
-    const isLimit =
+    const hasMoneyContext =
       (wordBefore !== undefined && (hasCurrency || wordBefore.startsWith('budget'))) ||
       (wordAfter !== undefined && hasCurrency);
-    if (!isLimit) continue;
 
-    const rupees = toRupees(digits, thousands !== undefined);
-    if (rupees !== null) found.push(rupees);
+    // "under 300": a plain number after a limit word, when nothing says it is something else.
+    const nextWord = /^[ \t]*([a-z]+)/.exec(after)?.[1];
+    const isPlainAmount =
+      limitWord !== null &&
+      wordBefore !== undefined &&
+      !WORDS_THAT_NEED_A_CURRENCY.has(wordBefore) &&
+      rupees >= SMALLEST_PLAIN_LIMIT &&
+      !TIME_OR_RATING_BEFORE.test(before.slice(0, limitWord.index + 1)) &&
+      (nextWord === undefined || WORDS_AFTER_AN_AMOUNT.has(nextWord));
+
+    if (hasMoneyContext || isPlainAmount) found.push(rupees);
   }
   return found.length > 0 ? Math.min(...found) : null;
 }
