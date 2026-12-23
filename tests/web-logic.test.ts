@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
-import { allergenLine, blockedText, clockTime, rupees, stepText } from '../web/src/lib/format.ts';
+import {
+  allergenLine,
+  blockedText,
+  clockTime,
+  orderBarLine,
+  rupees,
+  stepText,
+} from '../web/src/lib/format.ts';
 import { takeEvents } from '../web/src/lib/sse.ts';
 import type { Cart, Order, Profile, Review } from '../web/src/lib/types.ts';
 import {
@@ -42,6 +49,13 @@ describe('wording', () => {
     expect(rupees(272)).toBe('₹272');
     expect(rupees(2118)).toBe('₹2,118');
     expect(rupees(125000)).toBe('₹1,25,000');
+  });
+
+  it('the phone bar does not call a cancelled or delivered order "placed"', () => {
+    expect(orderBarLine('PLACED')).toEqual({ text: 'Order placed', hint: 'Track' });
+    expect(orderBarLine('PREPARING')).toEqual({ text: 'Order placed · Being prepared', hint: 'Track' });
+    expect(orderBarLine('CANCELLED')).toEqual({ text: 'Order cancelled', hint: 'View' });
+    expect(orderBarLine('DELIVERED')).toEqual({ text: 'Order delivered', hint: 'View' });
   });
 
   it('shows times in Indian time whatever the device is set to', () => {

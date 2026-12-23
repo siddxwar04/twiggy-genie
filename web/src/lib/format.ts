@@ -103,6 +103,15 @@ export const STATUS_LABEL: Record<OrderStatus, string> = {
   CANCELLED: 'Cancelled',
 };
 
+/** The one line a phone shows for an order behind the bar: where it stands, and what opening it is for. */
+export function orderBarLine(status: OrderStatus): { text: string; hint: string } {
+  // A finished order is not "placed" any more and there is nothing left to track.
+  if (status === 'CANCELLED') return { text: 'Order cancelled', hint: 'View' };
+  if (status === 'DELIVERED') return { text: 'Order delivered', hint: 'View' };
+  if (status === 'PLACED') return { text: STATUS_LABEL.PLACED, hint: 'Track' };
+  return { text: `Order placed · ${STATUS_LABEL[status]}`, hint: 'Track' };
+}
+
 const RUNNING: Record<string, string> = {
   search_restaurants: 'Searching restaurants…',
   get_menu: 'Reading the menu…',

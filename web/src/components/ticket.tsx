@@ -6,6 +6,7 @@ import {
   allergenName,
   clockTime,
   DIET_LABEL,
+  orderBarLine,
   plural,
   rupees,
   STATUS_LABEL,
@@ -474,8 +475,7 @@ export function OrderBar({ order, onOpen }: { order: OrderApi; onOpen: () => voi
     text = `${review ? 'Review' : 'Draft'} · ${plural(itemCount(cart), 'item')} · ${rupees(cart.total)}`;
     hint = review ? 'Place' : 'Review';
   } else if (placed) {
-    text = placed.status === 'PLACED' ? 'Order placed' : `Order placed · ${STATUS_LABEL[placed.status]}`;
-    hint = 'Track';
+    ({ text, hint } = orderBarLine(placed.status));
   }
   return (
     <button
