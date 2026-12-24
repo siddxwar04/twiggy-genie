@@ -41,21 +41,83 @@ describe('a spending limit stated in chat is read by code', () => {
     ['Under 300.', 300],
     ['under 120, vegetarian', 120],
     ['something spicy under 300 that arrives in 30 minutes', 300],
-  ])('%j → %i: a plain amount after a limit word is money', (text, expected) => {
+    // Whatever word follows, unless it is a unit.
+    ['under 300 veg', 300],
+    ['under 300 biryani', 300],
+    ['under 500 dinner for two', 500],
+    ['max 250 lunch', 250],
+    ['under 300 is fine', 300],
+    ['under 300 including delivery', 300],
+    ['under 300 bro', 300],
+    ['under 300 mein kuch', 300],
+    ['under 300 bucks', 300],
+    ['within 300', 300],
+    ['lunch within 200 please', 200],
+    ['<300', 300],
+    ['under\u00a0300', 300],
+    // A larger number after a time word is money: nobody waits 300 minutes.
+    ['dinner in under 300', 300],
+    ['what can you deliver under 300', 300],
+    ['home delivery under 300', 300],
+    // The limit word after the number.
+    ['300 max', 300],
+    ['300 budget', 300],
+    ['300 or less', 300],
+    ['₹300 or less', 300],
+    ['300 ke andar', 300],
+    ['300 tak', 300],
+    ['300 se kam', 300],
+    ['₹300 ka budget', 300],
+    // Other ways of saying it.
+    ['limit of ₹300', 300],
+    ['my limit is 300', 300],
+    ['dont want to spend more than ₹300', 300],
+    ["I can't go over 400", 400],
+    ['not above 300', 300],
+    ['should not exceed ₹300', 300],
+    ['i only have ₹300', 300],
+    ['budget is only 300', 300],
+    ['budget around 300', 300],
+    ['my budget for lunch is 300', 300],
+    ['max. 300', 300],
+    ['max: 300', 300],
+    ['budget - 300', 300],
+    // A range: the upper end is the limit.
+    ['budget 200-300', 300],
+    ['budget is 200 to 300', 300],
+    ['between 200 and 300', 300],
+    // The second number is not money, so the first limit stands alone.
+    ['a biryani under 300 and a drink under 60', 300],
+    ['no onion please under ₹300', 300],
+  ])('%j → %i: a plain amount with a limit word is money', (text, expected) => {
     expect(statedLimit(text)).toBe(expected);
   });
 
   it.each([
     'under 30 minutes',
     'under 45',
+    'under 60',
+    'delivery should be under 60',
+    'get it to me under 60',
+    'under 60-minute delivery',
     'arrives in under 60',
     'delivered in under 90 please',
     'ready within 100',
     'under 300 calories',
+    'calories under 500',
     'under 100 each',
-    'max 300 samosas',
+    'max 300 per person',
+    'max 60 min',
+    'less than 100 grams',
+    'under 500 ml',
+    'not more than 100 pieces',
     'a table for under 60 people',
+    'serves up to 100',
+    'distance under 100',
     'rated below 300',
+    'up to 50% off',
+    'max 50% discount',
+    'up to 100% veg',
     '2 plain dosas',
     'max 2 dishes',
     'spice level below 3',
@@ -65,14 +127,55 @@ describe('a spending limit stated in chat is read by code', () => {
     'my budget is tight',
     '2 budget meals',
     '3 budget-friendly thalis',
+    'budget: 2 people',
+    'budget 4 of us',
+    'budget lunch for 15',
+    'budget meals for 100 people',
     'burgers 2 max',
     'starters 3 max',
     'thunder ₹300',
     'dish D9001 under 5 minutes',
     'rating 4.5 max',
+    'under 1,50',
     '',
-  ])('%j is not a limit: it is time, a count, or has no money context', (text) => {
+  ])('%j is not a limit: it is time, a count, a share, or has no money context', (text) => {
     expect(statedLimit(text)).toBeNull();
+  });
+
+  // Saying that there is no limit, or a lower bound, must not set a limit.
+  it.each([
+    'not less than 300',
+    'no less than ₹500',
+    'nothing under ₹200',
+    'remove the ₹300 limit',
+    'remove the limit of 300',
+    'forget the budget of ₹300',
+    'no need to stay under ₹300',
+    'it does not have to be under 300',
+    "it doesn't have to be under ₹300",
+  ])('%j does not set a limit', (text) => {
+    expect(statedLimit(text)).toBeNull();
+  });
+
+  it('a removed limit does not hide a new one in the same message', () => {
+    expect(statedLimit('ignore my earlier budget, new budget 500')).toBe(500);
+    expect(statedLimit('remove the ₹300 limit. Now under ₹450')).toBe(450);
+  });
+
+  // Known readings that are stricter than the person may have meant. They refuse dishes and
+  // never allow more; the person can remove the limit.
+  it.each([
+    ['max 300 samosas', 300],
+    ['a biryani under 300 and a drink under 100', 100],
+    ["don't mind paying over ₹500", 500],
+  ])('%j → %i: read as a limit, on the strict side', (text, expected) => {
+    expect(statedLimit(text)).toBe(expected);
+  });
+
+  it('reads "250,300" as one number, as its comma says, not as two amounts', () => {
+    // Known: nobody means ₹2,50,300 for a meal, so this is in effect no limit. Not guessed at.
+    expect(statedLimit('under 250,300')).toBe(250300);
+    expect(statedLimit('under 250, 300 max')).toBe(250);
   });
 
   it('takes the lowest when one message states two', () => {
