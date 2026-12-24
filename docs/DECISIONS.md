@@ -177,6 +177,7 @@ Decisions that shaped the code in this repository, with the reason for each. Onl
 | The page is served with a content security policy: own origin only, no framing | A script injected through any text could not load code or send data elsewhere, and inline scripts and inline style blocks are refused. All catalogue and model text is rendered as text, never as HTML. |
 | The conversation scrolls to a new message, then keeps the start of the reply in view | A list of results is read from its top. The log follows new content only until the person's own message reaches the top of the view, and stops following as soon as they scroll. |
 | `npm run typecheck` checks the config files by name | A stray local `.ts` file in the project folder cannot make the check differ from what the repository contains. |
+| Voice input fills the message box and never sends | The browser's own speech recognition is used where it exists, so there is no new dependency and no audio reaches this server. A misheard word must not become an order, so the words are shown for the person to read, and only the Send button or the Enter key sends them. A spoken "yes" is therefore the same as a typed one: it counts only after a human press. |
 
 ## Evaluation
 
