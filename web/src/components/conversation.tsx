@@ -1,4 +1,4 @@
-import { ArrowUp, WifiOff } from 'lucide-react';
+import { ArrowUp, Mic, WifiOff } from 'lucide-react';
 import {
   type FormEvent,
   type KeyboardEvent,
@@ -9,6 +9,14 @@ import {
   useState,
 } from 'react';
 
+import {
+  DICTATION_LANGUAGE,
+  dictationProblem,
+  heardSoFar,
+  type Recogniser,
+  recogniserClass,
+  withSpoken,
+} from '../lib/dictation.ts';
 import { allergenName, DIET_LABEL, rupees } from '../lib/format.ts';
 import type { Profile } from '../lib/types.ts';
 import type { ChatApi } from '../state/use-chat.ts';
@@ -170,6 +178,45 @@ export function Composer({
   const tooLong = text.length > MAX_CHARS;
   const blocked = !online || text.trim() === '' || tooLong;
 
+  // Voice: the browser turns speech into text and the text goes into the box. It is never
+  // sent from here; the person reads it and presses Send.
+  const canListen = recogniserClass() !== null;
+  const [listening, setListening] = useState(false);
+  const [voiceProblem, setVoiceProblem] = useState<string | null>(null);
+  const recogniser = useRef<Recogniser | null>(null);
+  useEffect(() => () => recogniser.current?.abort(), []);
+
+  function stopListening() {
+    recogniser.current?.stop();
+  }
+
+  function startListening() {
+    const Recognition = recogniserClass();
+    if (!Recognition || listening) return;
+    const typed = text;
+    const session = new Recognition();
+    session.lang = DICTATION_LANGUAGE;
+    session.interimResults = true;
+    session.continuous = false;
+    session.onresult = (event) => setText(withSpoken(typed, heardSoFar(event.results)));
+    session.onerror = (event) => setVoiceProblem(dictationProblem(event.error));
+    session.onend = () => {
+      recogniser.current = null;
+      setListening(false);
+      composerRef.current?.focus();
+    };
+    recogniser.current = session;
+    setVoiceProblem(null);
+    setListening(true);
+    try {
+      session.start();
+    } catch {
+      recogniser.current = null;
+      setListening(false);
+      setVoiceProblem(dictationProblem('failed'));
+    }
+  }
+
   // The box grows with its text, up to six lines.
   useEffect(() => {
     const box = composerRef.current;
@@ -180,6 +227,7 @@ export function Composer({
 
   function send() {
     if (blocked || chat.busy) return;
+    recogniser.current?.abort();
     void chat.send(text);
     setText('');
     composerRef.current?.focus();
@@ -224,6 +272,23 @@ export function Composer({
             onChange={(event) => setText(event.target.value)}
             onKeyDown={onKeyDown}
           />
+          {canListen && !chat.busy && (
+            <button
+              type="button"
+              className={`btn btn-secondary min-w-11 px-0 ${listening ? 'border-genie text-genie' : ''}`}
+              aria-label={listening ? 'Stop listening' : 'Speak your message'}
+              aria-pressed={listening}
+              aria-disabled={!online}
+              title={listening ? 'Stop listening' : 'Speak your message'}
+              onClick={() => (listening ? stopListening() : online && startListening())}
+            >
+              {listening ? (
+                <span className="size-2.5 animate-pulse rounded-full bg-genie" aria-hidden="true" />
+              ) : (
+                <Mic size={18} aria-hidden="true" />
+              )}
+            </button>
+          )}
           {chat.busy ? (
             <button type="submit" className="btn btn-secondary min-w-[72px]" aria-label="Stop Genie's reply">
               <span className="size-2.5 rounded-[2px] bg-ink" aria-hidden="true" />
@@ -236,10 +301,16 @@ export function Composer({
             </button>
           )}
         </div>
-        <p id="composer-help" className={`mt-1 px-1 text-small ${tooLong ? 'text-danger' : 'text-ink-3'}`}>
+        <p
+          id="composer-help"
+          aria-live="polite"
+          className={`mt-1 px-1 text-small ${tooLong || voiceProblem ? 'text-danger' : 'text-ink-3'}`}
+        >
           {tooLong
             ? `${text.length} of ${MAX_CHARS} characters. Please shorten your message.`
-            : 'Enter to send · Shift+Enter for a new line'}
+            : listening
+              ? 'Listening… speak, check the words, then press Send. Nothing is sent by voice.'
+              : (voiceProblem ?? 'Enter to send · Shift+Enter for a new line')}
         </p>
       </div>
     </form>

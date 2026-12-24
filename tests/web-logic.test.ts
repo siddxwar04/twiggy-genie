@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { dictationProblem, heardSoFar, recogniserClass, withSpoken } from '../web/src/lib/dictation.ts';
 
 import {
   allergenLine,
@@ -291,5 +292,30 @@ describe('what the order ticket shows', () => {
     expect(isActive({ ...placed, status: 'OUT_FOR_DELIVERY' })).toBe(true);
     expect(isActive({ ...placed, status: 'DELIVERED' })).toBe(false);
     expect(isActive({ ...placed, status: 'CANCELLED' })).toBe(false);
+  });
+});
+
+describe('speaking a message instead of typing it', () => {
+  it('puts what was heard after what was already typed', () => {
+    expect(withSpoken('', ' a plain   dosa ')).toBe('a plain dosa');
+    expect(withSpoken('one more ', 'plain dosa')).toBe('one more plain dosa');
+    expect(withSpoken('keep this', '   ')).toBe('keep this');
+  });
+
+  it('joins everything heard in one go, in order', () => {
+    expect(heardSoFar([[{ transcript: 'something spicy' }], [{ transcript: 'under 300' }], []])).toBe(
+      'something spicy under 300 ',
+    );
+  });
+
+  it('says in words why listening stopped, and nothing when the person stopped it', () => {
+    expect(dictationProblem('aborted')).toBeNull();
+    expect(dictationProblem('not-allowed')).toMatch(/microphone is blocked/);
+    expect(dictationProblem('no-speech')).toMatch(/did not hear/);
+    expect(dictationProblem('something-new')).toMatch(/type instead/);
+  });
+
+  it('reports no recogniser where the browser has none', () => {
+    expect(recogniserClass()).toBeNull();
   });
 });
