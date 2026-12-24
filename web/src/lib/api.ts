@@ -59,9 +59,12 @@ async function send(method: string, path: string, body: unknown, signal?: AbortS
       method,
       headers: {
         ...(token ? { authorization: `Bearer ${token}` } : {}),
-        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        // A recording travels as it is, under its own type; everything else is JSON.
+        ...(body === undefined
+          ? {}
+          : { 'content-type': body instanceof Blob ? body.type : 'application/json' }),
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? undefined : body instanceof Blob ? body : JSON.stringify(body),
       signal,
     });
   } catch (error) {
@@ -79,6 +82,13 @@ async function send(method: string, path: string, body: unknown, signal?: AbortS
 export async function api<Result>(method: string, path: string, body?: unknown): Promise<Result> {
   const response = await send(method, path, body);
   return (await response.json()) as Result;
+}
+
+/** Sends one short recording and returns its words. They are only put into the message box. */
+export async function transcribe(recording: Blob, signal?: AbortSignal): Promise<string> {
+  const response = await send('POST', '/voice', recording, signal);
+  const body = (await response.json()) as { text?: unknown };
+  return typeof body.text === 'string' ? body.text : '';
 }
 
 /** Sends one chat message and calls `onEvent` for each event of the answer as it arrives. */

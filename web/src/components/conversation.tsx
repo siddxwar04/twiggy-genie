@@ -9,12 +9,14 @@ import {
   useState,
 } from 'react';
 
+import { ApiError, transcribe } from '../lib/api.ts';
 import {
-  DICTATION_LANGUAGE,
-  dictationProblem,
-  heardSoFar,
-  type Recogniser,
-  recogniserClass,
+  MAX_CLIP_MS,
+  microphoneProblem,
+  NOTHING_HEARD,
+  plainType,
+  recordingType,
+  SMALLEST_CLIP_BYTES,
   withSpoken,
 } from '../lib/dictation.ts';
 import { allergenName, DIET_LABEL, rupees } from '../lib/format.ts';
@@ -178,43 +180,78 @@ export function Composer({
   const tooLong = text.length > MAX_CHARS;
   const blocked = !online || text.trim() === '' || tooLong;
 
-  // Voice: the browser turns speech into text and the text goes into the box. It is never
-  // sent from here; the person reads it and presses Send.
-  const canListen = recogniserClass() !== null;
-  const [listening, setListening] = useState(false);
+  // Voice: a short clip is recorded here and turned into text by the server. The text goes
+  // into the box and is never sent from here; the person reads it and presses Send.
+  const canRecord = recordingType() !== null;
+  const [voice, setVoice] = useState<'idle' | 'recording' | 'working'>('idle');
   const [voiceProblem, setVoiceProblem] = useState<string | null>(null);
-  const recogniser = useRef<Recogniser | null>(null);
-  useEffect(() => () => recogniser.current?.abort(), []);
+  const recorder = useRef<MediaRecorder | null>(null);
+  const autoStop = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // On leaving the page a recording in progress is dropped, and the microphone is released.
+  const discarded = useRef(false);
+  useEffect(
+    () => () => {
+      discarded.current = true;
+      clearTimeout(autoStop.current);
+      if (recorder.current?.state === 'recording') recorder.current.stop();
+    },
+    [],
+  );
 
-  function stopListening() {
-    recogniser.current?.stop();
+  function stopRecording() {
+    clearTimeout(autoStop.current);
+    if (recorder.current?.state === 'recording') recorder.current.stop();
   }
 
-  function startListening() {
-    const Recognition = recogniserClass();
-    if (!Recognition || listening) return;
-    const typed = text;
-    const session = new Recognition();
-    session.lang = DICTATION_LANGUAGE;
-    session.interimResults = true;
-    session.continuous = false;
-    session.onresult = (event) => setText(withSpoken(typed, heardSoFar(event.results)));
-    session.onerror = (event) => setVoiceProblem(dictationProblem(event.error));
-    session.onend = () => {
-      recogniser.current = null;
-      setListening(false);
-      composerRef.current?.focus();
-    };
-    recogniser.current = session;
+  async function startRecording() {
+    const type = recordingType();
+    if (!type || voice !== 'idle') return;
     setVoiceProblem(null);
-    setListening(true);
+    let stream: MediaStream;
     try {
-      session.start();
-    } catch {
-      recogniser.current = null;
-      setListening(false);
-      setVoiceProblem(dictationProblem('failed'));
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (error) {
+      setVoiceProblem(microphoneProblem(error instanceof Error ? error.name : ''));
+      return;
     }
+    const pieces: Blob[] = [];
+    const session = new MediaRecorder(stream, { mimeType: type });
+    session.ondataavailable = (event) => {
+      if (event.data.size > 0) pieces.push(event.data);
+    };
+    session.onstop = () => {
+      // The microphone is released as soon as the clip ends.
+      for (const track of stream.getTracks()) track.stop();
+      recorder.current = null;
+      if (discarded.current) return;
+      const clip = new Blob(pieces, { type: plainType(type) });
+      if (clip.size < SMALLEST_CLIP_BYTES) {
+        setVoice('idle');
+        setVoiceProblem(NOTHING_HEARD);
+        return;
+      }
+      setVoice('working');
+      transcribe(clip)
+        .then((heard) => {
+          if (heard.trim() === '') setVoiceProblem(NOTHING_HEARD);
+          else setText((typed) => withSpoken(typed, heard));
+        })
+        .catch((error: unknown) =>
+          setVoiceProblem(
+            error instanceof ApiError
+              ? `${error.message} Please type instead.`
+              : 'Your words could not be turned into text. Please type instead.',
+          ),
+        )
+        .finally(() => {
+          setVoice('idle');
+          composerRef.current?.focus();
+        });
+    };
+    recorder.current = session;
+    session.start();
+    setVoice('recording');
+    autoStop.current = setTimeout(stopRecording, MAX_CLIP_MS);
   }
 
   // The box grows with its text, up to six lines.
@@ -227,7 +264,6 @@ export function Composer({
 
   function send() {
     if (blocked || chat.busy) return;
-    recogniser.current?.abort();
     void chat.send(text);
     setText('');
     composerRef.current?.focus();
@@ -272,18 +308,32 @@ export function Composer({
             onChange={(event) => setText(event.target.value)}
             onKeyDown={onKeyDown}
           />
-          {canListen && !chat.busy && (
+          {canRecord && !chat.busy && (
             <button
               type="button"
-              className={`btn btn-secondary min-w-11 px-0 ${listening ? 'border-genie text-genie' : ''}`}
-              aria-label={listening ? 'Stop listening' : 'Speak your message'}
-              aria-pressed={listening}
-              aria-disabled={!online}
-              title={listening ? 'Stop listening' : 'Speak your message'}
-              onClick={() => (listening ? stopListening() : online && startListening())}
+              className={`btn btn-secondary min-w-11 px-0 ${voice === 'recording' ? 'border-genie text-genie' : ''}`}
+              aria-label={
+                voice === 'recording'
+                  ? 'Stop recording and use what I said'
+                  : voice === 'working'
+                    ? 'Turning your words into text'
+                    : 'Speak your message'
+              }
+              aria-pressed={voice === 'recording'}
+              aria-disabled={!online || voice === 'working'}
+              title={voice === 'recording' ? 'Stop recording' : 'Speak your message'}
+              onClick={() => {
+                if (voice === 'recording') stopRecording();
+                else if (voice === 'idle' && online) void startRecording();
+              }}
             >
-              {listening ? (
+              {voice === 'recording' ? (
                 <span className="size-2.5 animate-pulse rounded-full bg-genie" aria-hidden="true" />
+              ) : voice === 'working' ? (
+                <span
+                  className="size-4 animate-spin rounded-full border-2 border-edge border-t-ink"
+                  aria-hidden="true"
+                />
               ) : (
                 <Mic size={18} aria-hidden="true" />
               )}
@@ -308,9 +358,11 @@ export function Composer({
         >
           {tooLong
             ? `${text.length} of ${MAX_CHARS} characters. Please shorten your message.`
-            : listening
-              ? 'Listening… speak, check the words, then press Send. Nothing is sent by voice.'
-              : (voiceProblem ?? 'Enter to send · Shift+Enter for a new line')}
+            : voice === 'recording'
+              ? 'Listening… press the button again when you have finished. Nothing is sent until you press Send.'
+              : voice === 'working'
+                ? 'Turning your words into text…'
+                : (voiceProblem ?? 'Enter to send · Shift+Enter for a new line')}
         </p>
       </div>
     </form>

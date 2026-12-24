@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dictationProblem, heardSoFar, recogniserClass, withSpoken } from '../web/src/lib/dictation.ts';
+import { microphoneProblem, plainType, recordingType, withSpoken } from '../web/src/lib/dictation.ts';
 
 import {
   allergenLine,
@@ -302,20 +302,18 @@ describe('speaking a message instead of typing it', () => {
     expect(withSpoken('keep this', '   ')).toBe('keep this');
   });
 
-  it('joins everything heard in one go, in order', () => {
-    expect(heardSoFar([[{ transcript: 'something spicy' }], [{ transcript: 'under 300' }], []])).toBe(
-      'something spicy under 300 ',
-    );
+  it('sends a recording under its plain type', () => {
+    expect(plainType('audio/webm;codecs=opus')).toBe('audio/webm');
+    expect(plainType('audio/mp4')).toBe('audio/mp4');
   });
 
-  it('says in words why listening stopped, and nothing when the person stopped it', () => {
-    expect(dictationProblem('aborted')).toBeNull();
-    expect(dictationProblem('not-allowed')).toMatch(/microphone is blocked/);
-    expect(dictationProblem('no-speech')).toMatch(/did not hear/);
-    expect(dictationProblem('something-new')).toMatch(/type instead/);
+  it('says in words why the microphone could not be used', () => {
+    expect(microphoneProblem('NotAllowedError')).toMatch(/microphone is blocked/);
+    expect(microphoneProblem('NotFoundError')).toMatch(/No microphone/);
+    expect(microphoneProblem('SomethingNew')).toMatch(/type instead/);
   });
 
-  it('reports no recogniser where the browser has none', () => {
-    expect(recogniserClass()).toBeNull();
+  it('offers no microphone where the browser cannot record', () => {
+    expect(recordingType()).toBeNull();
   });
 });

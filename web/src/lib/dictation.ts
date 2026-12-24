@@ -1,35 +1,31 @@
-// Speaking instead of typing, with the browser's own speech recognition where it has one
-// (Chrome, Edge and Safari; not Firefox). The words only fill the message box. Nothing is
-// sent until the person presses Send, so a spoken "yes" is never an approval by itself.
+// Speaking instead of typing. The browser records a short clip, the server turns it into
+// text, and the text fills the message box. Nothing is sent to the assistant from here: the
+// person reads the words and presses Send, so a spoken "yes" is never an approval by itself.
+// (Browsers' own speech recognition is not used: it failed in two of the three we tried.)
 
-/** The part of the browser's recogniser this app uses. */
-export interface Recogniser {
-  lang: string;
-  interimResults: boolean;
-  continuous: boolean;
-  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-  onerror: ((event: { error: string }) => void) | null;
-  onend: (() => void) | null;
-  start(): void;
-  stop(): void;
-  abort(): void;
-}
+/** The longest clip that is recorded; recording stops by itself after this. */
+export const MAX_CLIP_MS = 20_000;
+/** A clip smaller than this holds no speech. */
+export const SMALLEST_CLIP_BYTES = 800;
 
-type RecogniserClass = new () => Recogniser;
+const RECORDING_TYPES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
 
-/** The browser's recogniser, or null where there is none. */
-export function recogniserClass(): RecogniserClass | null {
+/** The recording format this browser can make, or null where it cannot record at all. */
+export function recordingType(): string | null {
   const scope = globalThis as {
-    SpeechRecognition?: RecogniserClass;
-    webkitSpeechRecognition?: RecogniserClass;
+    MediaRecorder?: { isTypeSupported(type: string): boolean };
+    navigator?: { mediaDevices?: { getUserMedia?: unknown } };
   };
-  return scope.SpeechRecognition ?? scope.webkitSpeechRecognition ?? null;
+  if (!scope.MediaRecorder || typeof scope.navigator?.mediaDevices?.getUserMedia !== 'function') return null;
+  return RECORDING_TYPES.find((type) => scope.MediaRecorder?.isTypeSupported(type)) ?? null;
 }
 
-/** Indian English: it hears dish names and Hinglish better than a general English setting. */
-export const DICTATION_LANGUAGE = 'en-IN';
+/** "audio/webm;codecs=opus" is sent to the server as "audio/webm". */
+export function plainType(recordingType: string): string {
+  return recordingType.split(';')[0]?.trim() ?? recordingType;
+}
 
-/** What was already typed, followed by what has been heard so far. */
+/** What was already typed, followed by what was heard. */
 export function withSpoken(typed: string, heard: string): string {
   const said = heard.replace(/\s+/g, ' ').trim();
   if (said === '') return typed;
@@ -37,26 +33,20 @@ export function withSpoken(typed: string, heard: string): string {
   return before === '' ? said : `${before} ${said}`;
 }
 
-/** Everything the recogniser has heard in this session, in order. */
-export function heardSoFar(results: ArrayLike<ArrayLike<{ transcript: string }>>): string {
-  return Array.from(results, (result) => result[0]?.transcript ?? '').join(' ');
-}
-
-/** Why listening stopped, in words; null when the person stopped it or nothing went wrong. */
-export function dictationProblem(code: string): string | null {
-  switch (code) {
-    case 'aborted':
-      return null;
-    case 'not-allowed':
-    case 'service-not-allowed':
+/** Why the microphone could not be used, from the name of the browser's error. */
+export function microphoneProblem(errorName: string): string {
+  switch (errorName) {
+    case 'NotAllowedError':
+    case 'SecurityError':
       return "The microphone is blocked for this site. Allow it in your browser's site settings, or type instead.";
-    case 'no-speech':
-      return 'I did not hear anything. Try again, or type instead.';
-    case 'audio-capture':
+    case 'NotFoundError':
+    case 'OverconstrainedError':
       return 'No microphone was found. Please type instead.';
-    case 'network':
-      return 'Voice input needs a connection and could not get one. Please type instead.';
+    case 'NotReadableError':
+      return 'The microphone is in use by another app. Close that app, or type instead.';
     default:
-      return 'Voice input did not work this time. Please type instead.';
+      return 'The microphone could not be started. Please type instead.';
   }
 }
+
+export const NOTHING_HEARD = 'I did not hear anything. Try again, or type instead.';
