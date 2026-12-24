@@ -16,7 +16,7 @@ A food-ordering backend with a remote MCP server, and a chat web app whose assis
 
 - REST routes for the web app: `GET /api/cart`, `POST /api/cart/items`, `DELETE /api/cart/constraints`, `GET /api/restaurants/:id/menu`, `POST /api/orders/preview`, `GET /api/orders`, `GET /api/orders/:id`. They call the same services as the tools.
 
-- The chat assistant's server side: `POST /api/chat` (one turn, answered as a stream of events), `POST /api/orders/confirm` (the Confirm button) and `POST /api/orders/:id/cancel` (the Cancel button). See "The chat assistant" below.
+- The chat assistant's server side: `POST /api/chat` (one turn, answered as a stream of events), `POST /api/orders/confirm` (the Confirm button), `POST /api/orders/:id/cancel` (the Cancel button) and `POST /api/voice` (the microphone button: a recording in, its words out). See "The chat assistant" below.
 
 - A web app in `web/` (React), built into static files that the same service serves: sign-up and sign-in with a profile, the conversation, result lists, the order ticket, review and place, the second confirmation, order tracking and cancelling. See "The web app" below.
 
@@ -101,7 +101,7 @@ What code decides, not the model:
 
 Events on the stream: `cart`, `tool_start`, `tool_end`, `results`, `text`, `confirmation_required`, `order`, `error`, `done`.
 
-To switch the assistant on, set `OPENAI_API_KEY` (see `.env.example`). Without it everything else works and `POST /api/chat` answers that the assistant is off. `OPENAI_BASE_URL` points the client at another address that speaks the same API.
+To switch the assistant on, set `OPENAI_API_KEY` (see `.env.example`). Without it everything else works, `POST /api/chat` answers that the assistant is off and `POST /api/voice` answers that voice input is off. The same key is used for speech to text (`TRANSCRIBE_MODEL`). `OPENAI_BASE_URL` points the client at another address that speaks the same API.
 
 ## The web app
 
@@ -109,7 +109,7 @@ One screen: the conversation on the left, the **order ticket** on the right (on 
 
 - **The app renders; the server decides.** The browser never adds up a total, never decides whether a dish is allowed and never guesses an order's status. A dish the server marks as not orderable is shown with the server's reason and has no Add button. Allergen lines say what the restaurant lists ("No listed peanut · lists dairy") and nothing more.
 - **A dish from a second restaurant.** An order comes from one restaurant. Adding a dish from another one is refused by the server, and the row then offers "Start a new order with this", which asks the server to empty the order and add the dish in one step, after checking the dish.
-- **Speaking instead of typing.** Where the browser has its own speech recognition (Chrome, Edge, Safari; not Firefox) a microphone button fills the message box with what was said, in Indian English. Nothing is sent by voice: the person reads the words and presses Send, so a spoken "yes" places nothing by itself. The recognition is the browser's; in some browsers the audio is sent to the browser maker's speech service. It has been checked that the button appears and starts listening; recognition of real speech has not been tested by us.
+- **Speaking instead of typing.** A microphone button records a short clip (at most 20 seconds), `POST /api/voice` turns it into text with the model provider's transcription service, and the text is put into the message box after whatever was already typed. Nothing is sent to the assistant by voice: the person reads the words and presses Send, so a spoken "yes" places nothing by itself. The recording goes to this server and on to the provider; it is not stored, and its words are not logged. It is for signed-in web accounts, with a per-person limit and a daily limit. The browsers' own speech recognition is not used: it failed in two of the three browsers tried. Checked by playing a recorded sentence into the microphone of Chrome, Edge and Brave; not yet checked with a person speaking, on a phone, or in Safari and Firefox.
 - **Changing a quantity** shows the new number at once and a placeholder where the total was, until the server answers. If the server refuses, the number goes back and the server's reason is shown next to the line.
 - **Review, then place.** "Review order" asks the server to check the whole order again. The button that places it carries the server's total. A review belongs to one version of the cart: any change takes it off the screen and asks for a new one. An order above the usual budget, or above ₹2,000, is asked about a second time, with the keyboard focus on "Go back to my order".
 - **"Order placed" appears only when the server has returned an order.** The status steps come from the server and are asked for again every five seconds while the order is on its way. Cancel is offered only while the server says it is possible.
