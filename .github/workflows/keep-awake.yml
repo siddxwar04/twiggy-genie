@@ -1,0 +1,35 @@
+name: Keep awake
+
+# The live service runs on a free instance that sleeps after 15 minutes without a request,
+# and the first request to a sleeping instance is slow or fails. This asks for the health
+# endpoint (which does not touch the database) every five minutes.
+#
+# It stops for about three hours a night (02:30 to 05:30 IST) on purpose: the free plan
+# gives one workspace 750 instance hours a month, shared by all its free services, and a
+# service that never sleeps would use 744 of them in a 31-day month.
+#
+# Scheduled workflows can start late, so this narrows the sleeping time; it is no guarantee.
+
+on:
+  schedule:
+    # Minutes 2, 7, ... of the hours 00 to 20 UTC, which is 05:30 to 02:30 IST.
+    - cron: '2-59/5 0-20 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: keep-awake
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Request the health endpoint
+        run: >-
+          curl --silent --show-error --fail
+          --retry 3 --retry-delay 10 --retry-all-errors --max-time 90
+          --output /dev/null --write-out 'status %{http_code} in %{time_total}s\n'
+          https://twiggy-genie-5m8v.onrender.com/healthz

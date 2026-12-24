@@ -58,6 +58,7 @@ Decisions that shaped the code in this repository, with the reason for each. Onl
 | Decision | Why |
 |---|---|
 | `/healthz` does not touch the database; `/readyz` does | A slow database must not make the hosting platform restart a healthy process. |
+| A scheduled workflow requests `/healthz` every five minutes, except for three hours a night | The hosting is free, and a free instance sleeps after 15 minutes without a request; the first request to a sleeping instance is slow or fails. The pause at night keeps the service inside the free plan's 750 instance hours a month, which a workspace shares among its free services: awake all day it would use 744 of them in a 31-day month. The health endpoint does not touch the database, so the database is not kept awake by it. |
 | Migrations are applied at start-up, before the port opens | A request never meets an old schema, and there is no separate deploy step to forget. |
 | Logs are JSON with a request id on every line; only the path is logged | Lines from one request can be correlated. Query strings, headers and bodies are never logged, so tokens cannot leak into logs. |
 | The Postgres pool has error listeners and a 10-second connection timeout | Node treats an unhandled `error` event as fatal: without a listener, one connection dropped by the database would stop the whole service. |
