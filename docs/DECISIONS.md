@@ -51,6 +51,7 @@ Decisions that shaped the code in this repository, with the reason for each. Onl
 | Aliases are accepted, numeric strings are coerced, unknown arguments are ignored and echoed | Callers written by other people (or by language models) do not use exactly our argument names. |
 | Results are flat, and one open output schema is shared by all tools | A script can read `result.total` directly. A strict per-tool output schema would turn a real success into an error if one field drifted. |
 | Failures use `isError: true` with `{ ok: false, error: { code, message, retryable, details, next_step } }` | A calling model can read the code, and the next step tells it how to recover. |
+| A dish carries its allergen list twice, as `listed_allergens` and as `allergens` | `listed_allergens` says what the list is: what the catalogue lists, not a guarantee. `allergens` is the name the dataset uses, so a caller that compares a dish with the dataset finds the field it expects. Both hold the same list. |
 
 ## Operations
 

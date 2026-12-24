@@ -72,6 +72,8 @@ describe('get_menu', () => {
       jain_friendly: false,
       spice_level: 2,
       listed_allergens: ['dairy'],
+      // the dataset's own name for the same list
+      allergens: ['dairy'],
       prep_minutes: 15,
       orderable: true,
       blocked_reasons: [],

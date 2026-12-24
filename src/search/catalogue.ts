@@ -137,7 +137,11 @@ export function restaurantSummary(restaurant: RestaurantRecord) {
   };
 }
 
-/** How a dish appears in every result. Allergens are "listed", never a guarantee of absence. */
+/**
+ * How a dish appears in every result. Allergens are "listed", never a guarantee of absence.
+ * The same list is also given as `allergens`, the name the dataset uses, so a caller that
+ * compares a dish with the dataset finds the field it expects.
+ */
 export function dishSummary(dish: DishRecord, eta: number) {
   return {
     id: dish.id,
@@ -147,6 +151,7 @@ export function dishSummary(dish: DishRecord, eta: number) {
     jain_friendly: dish.jainFriendly,
     spice_level: dish.spiceLevel,
     listed_allergens: dish.allergens,
+    allergens: dish.allergens,
     rating: dish.rating,
     prep_minutes: dish.prepMinutes,
     eta_minutes: eta,
@@ -169,6 +174,7 @@ export function dishBrief(dish: DishRecord, eta: number) {
     veg_type: dish.vegType,
     spice_level: dish.spiceLevel,
     listed_allergens: dish.allergens,
+    allergens: dish.allergens,
     eta_minutes: eta,
   };
 }

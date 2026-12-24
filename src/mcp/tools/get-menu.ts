@@ -11,7 +11,7 @@ export const getMenuTool = defineTool({
     'Returns every dish of one restaurant with its price in INR, veg type, spice level, listed allergens and ' +
     'estimated delivery time. Each dish has "orderable" and, when it is false, "blocked_reasons" saying why ' +
     "(the caller's diet, a listed allergen, a closed restaurant, another city, or a stated limit). " +
-    'Only add dishes whose "orderable" is true. "listed_allergens" is what the catalogue lists, not a guarantee. ' +
+    'Only add dishes whose "orderable" is true. "listed_allergens" (also given as "allergens") is what the catalogue lists, not a guarantee. ' +
     'Next: add_to_cart with a dish id.',
   input: z.object({
     restaurant_id: z

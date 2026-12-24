@@ -75,6 +75,7 @@ describe('search_restaurants', () => {
       price: 80,
       veg_type: 'veg',
       listed_allergens: ['peanut'],
+      allergens: ['peanut'],
     });
     expect(result.eta_basis).toMatch(/^Estimate/);
     expect(result.warnings).toEqual([]);
@@ -157,7 +158,16 @@ describe('search_restaurants', () => {
   it('keeps search rows small: the full detail of a dish is in get_menu', async () => {
     const result = await search(NONVEG);
     expect(Object.keys(result.restaurants[0].matching_dishes[0]).sort()).toEqual(
-      ['eta_minutes', 'id', 'listed_allergens', 'name', 'price', 'spice_level', 'veg_type'].sort(),
+      [
+        'allergens',
+        'eta_minutes',
+        'id',
+        'listed_allergens',
+        'name',
+        'price',
+        'spice_level',
+        'veg_type',
+      ].sort(),
     );
     expect(result.restaurants[0]).not.toHaveProperty('open_hours');
   });
