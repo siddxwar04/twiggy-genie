@@ -2,7 +2,7 @@
 
 A food-ordering backend with a remote MCP server, and a chat web app whose assistant uses the same tools, built so that diet, allergen and budget rules are enforced by code rather than by a prompt.
 
-> **Status: early development.** This README describes only what is in the repository today. It is updated with each milestone.
+> **Status: in development.** The API, the MCP server and the web app are live; the chat assistant is not switched on there yet. This README describes only what is in the repository today and is updated with each milestone.
 
 ## What exists today
 
@@ -20,7 +20,13 @@ A food-ordering backend with a remote MCP server, and a chat web app whose assis
 
 - A web app in `web/` (React), built into static files that the same service serves: sign-up and sign-in with a profile, the conversation, result lists, the order ticket, review and place, the second confirmation, order tracking and cancelling. See "The web app" below.
 
-What has and has not been checked: the web app has been walked through in a browser (1280 px and 390 px wide) against a local server, with a stand-in for the model provider. It is not on the live server yet. The assistant's model client has not yet been run against the real provider API, so the assistant is switched off on the live server. Rate limits exist on the chat endpoint only.
+What has and has not been checked (24 December 2026):
+
+- **The MCP server on the live link** has been used from outside by plain HTTP, Python `requests`, the Python MCP SDK and a coding agent, each completing calls with a fresh token; a whole order has been placed, tracked and cancelled. [docs/MCP_GUIDE.md](docs/MCP_GUIDE.md) has the exact steps.
+- **The web app is on the live link.** Sign-up with a profile, sign-in, adding dishes with the buttons, review, place, tracking and cancel were walked through in a browser at 1280 px and 390 px wide.
+- **The chat assistant is switched off on the live link.** Its model client has not yet been run against the real provider API; a chat message there answers that the assistant is not switched on. Locally the conversation has been exercised with a stand-in for the model provider only.
+- **No evaluation with a real model has been run yet**, so this page gives no result numbers.
+- Rate limits exist on the chat endpoint only.
 
 ## Live server
 
@@ -38,7 +44,7 @@ curl -s -X POST https://twiggy-genie-5m8v.onrender.com/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
 
-The MCP endpoint is `https://twiggy-genie-5m8v.onrender.com/mcp`; send the token as `Authorization: Bearer TOKEN`.
+The MCP endpoint is `https://twiggy-genie-5m8v.onrender.com/mcp`; send the token as `Authorization: Bearer TOKEN`. [docs/MCP_GUIDE.md](docs/MCP_GUIDE.md) shows a whole order from Python, the Python MCP SDK, and the configuration for an MCP client. The web app is at the same address in a browser.
 
 It is hosted on a free Render instance in Singapore with a Neon Postgres database in the same region. A free instance sleeps after a period without requests, so the first request after a pause is slow while it wakes.
 
@@ -205,7 +211,7 @@ web/         the web app: src/lib (server client, stream reader, wording), src/s
 tests/       automated tests
 evals/       the evaluation: cases, simulated person, case runner, judge, report
 scripts/     migrate, seed, smoke test
-docs/        design decisions
+docs/        design decisions, and how to connect an MCP client
 ```
 
 Design decisions and their reasons are in [docs/DECISIONS.md](docs/DECISIONS.md).

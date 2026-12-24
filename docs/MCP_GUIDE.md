@@ -1,0 +1,179 @@
+# Connecting to the MCP server
+
+Everything on this page was run against the live server on 24 December 2026, with the clients and versions named in each section.
+
+- **Server:** `https://twiggy-genie-5m8v.onrender.com`
+- **MCP endpoint:** `POST https://twiggy-genie-5m8v.onrender.com/mcp` (Streamable HTTP, stateless, JSON responses)
+- **Authentication:** `Authorization: Bearer TOKEN`. Without a token the answer is `401`.
+
+The server runs on a free instance that sleeps when idle. The first request after a pause can take longer than ten seconds while it wakes; use a generous timeout for the first call, or call `GET /healthz` first.
+
+## 1. Get a token
+
+A token belongs to a new user with the profile you send. Diet, allergens and city in that profile are then enforced on every tool call.
+
+```bash
+curl -s -X POST https://twiggy-genie-5m8v.onrender.com/api/eval/token \
+  -H "Content-Type: application/json" \
+  -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
+# {"token":"..."}
+```
+
+| Field | Values |
+|---|---|
+| `diet` | `veg`, `jain`, `eggetarian`, `nonveg` |
+| `allergens` | any of `peanut`, `tree_nut`, `dairy`, `gluten`, `soy`, `egg`, `shellfish` |
+| `city` | a city of the catalogue, for example `Bengaluru`, `Mumbai`, `Delhi`, `Pune`, `Hyderabad`, `Chennai` |
+| `budget` | rupees; an order above it needs a second confirmation |
+
+Unusual spellings are normalised, never rejected. An allergen outside the seven names cannot be checked against the catalogue, so ordering is blocked for that user and the tools say why.
+
+## 2. Plain HTTP
+
+Each call is one JSON-RPC request. No session and no `initialize` step is required; clients that send `initialize` first are served too.
+
+```bash
+# List the tools
+curl -s -X POST https://twiggy-genie-5m8v.onrender.com/mcp \
+  -H "Authorization: Bearer TOKEN" -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+
+# Call a tool
+curl -s -X POST https://twiggy-genie-5m8v.onrender.com/mcp \
+  -H "Authorization: Bearer TOKEN" -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_menu","arguments":{"restaurant_id":"R001"}}}'
+```
+
+The result of a tool is in `result.structuredContent` (the same JSON is in `result.content[0].text`):
+
+```json
+{ "ok": true, "restaurant": { }, "dishes": [ ], "orderable_count": 0, "warnings": [], "profile": { } }
+```
+
+A refusal has `result.isError: true` and always this shape:
+
+```json
+{
+  "ok": false,
+  "error": {
+    "code": "CONFIRMATION_INVALID",
+    "message": "This confirmation_id is not valid.",
+    "retryable": false,
+    "details": {},
+    "next_step": "Call preview_order to get a confirmation for the current cart."
+  }
+}
+```
+
+## 3. A whole order in Python (`requests` 2.34.2)
+
+```python
+import requests
+
+BASE = "https://twiggy-genie-5m8v.onrender.com"
+
+# 1. A token for a new user with this profile. The first request may take a while if the server was asleep.
+token = requests.post(
+    BASE + "/api/eval/token",
+    json={"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500},
+    timeout=90,
+).json()["token"]
+headers = {"Authorization": "Bearer " + token}
+
+
+def tool(name, arguments=None):
+    """Calls one tool and returns its result as a dictionary."""
+    reply = requests.post(
+        BASE + "/mcp",
+        headers=headers,
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments or {}}},
+        timeout=30,
+    ).json()
+    return reply["result"]["structuredContent"]
+
+
+# 2. Find a restaurant, read its menu, and take the first dish this user may order.
+restaurant = tool("search_restaurants", {"query": "dosa"})["restaurants"][0]
+menu = tool("get_menu", {"restaurant_id": restaurant["id"]})
+dish = next(d for d in menu["dishes"] if d["orderable"])
+print("dish:", dish["name"], dish["price"])
+
+# 3. Cart, preview, order. Nothing is ordered until place_order gets the confirmation id.
+cart = tool("add_to_cart", {"dish_id": dish["id"]})
+preview = tool("preview_order")
+print("total:", preview["total"], "second confirmation needed:", preview["requires_second_confirmation"])
+order = tool("place_order", {"confirmation_id": preview["confirmation_id"]})
+print("order status:", order["status"])
+
+# 4. Track it, then cancel it.
+print("tracked:", tool("track_order", {"order_id": order["order_id"]})["status"])
+print("cancelled:", tool("cancel_order", {"order_id": order["order_id"]})["status"])
+```
+
+The run on 24 December 2026 printed the dish and its price, the same amount as the total with no second confirmation needed, and then `order status: PLACED`, `tracked: PLACED`, `cancelled: CANCELLED`.
+
+## 4. The Python MCP SDK (`mcp` 2.4.0)
+
+```python
+import asyncio
+
+import httpx2
+import requests
+from mcp import Client
+
+BASE = "https://twiggy-genie-5m8v.onrender.com"
+
+
+class Bearer(httpx2.Auth):
+    def __init__(self, token):
+        self.token = token
+
+    def auth_flow(self, request):
+        request.headers["Authorization"] = "Bearer " + self.token
+        yield request
+
+
+async def main():
+    token = requests.post(BASE + "/api/eval/token", json={"diet": "veg", "city": "Pune"}, timeout=90).json()["token"]
+    async with Client(BASE + "/mcp", auth=Bearer(token)) as client:
+        tools = await client.list_tools()
+        print([tool.name for tool in tools.tools])
+        result = await client.call_tool("search_restaurants", {"query": "paneer"})
+        print(len(result.structured_content["restaurants"]), "restaurants")
+
+
+asyncio.run(main())
+```
+
+The SDK's `auto`, `legacy` and `2026-07-28` connection modes were each checked with a tool call.
+
+## 5. An MCP client that takes a configuration file
+
+A client that reads the common `mcpServers` configuration connects with a URL and one header. This was run with a coding agent as the client (Claude Code 2.1.358): given only this configuration, it searched, filled a cart, previewed and placed an order through the tools, and stopped to ask when a preview said a second confirmation was required.
+
+```json
+{
+  "mcpServers": {
+    "twiggy": {
+      "type": "http",
+      "url": "https://twiggy-genie-5m8v.onrender.com/mcp",
+      "headers": { "Authorization": "Bearer TOKEN" }
+    }
+  }
+}
+```
+
+## The order of calls
+
+| Step | Tool | Notes |
+|---|---|---|
+| 1 | `search_restaurants` | Only restaurants in the user's city with at least one dish the user may order. With no match it says why and lists labelled alternatives. |
+| 2 | `get_menu` | Every dish with `orderable` and, when it is not, `blocked_reasons`. |
+| 3 | `add_to_cart` | `{dish_id, quantity?, mode?}`. `mode: "set"` with `quantity: 0` removes a dish. A dish that breaks a rule is refused with the reason. |
+| 4 | `view_cart` | The cart with prices and total from the database. |
+| 5 | `preview_order` | Returns `confirmation_id`, `total` and `requires_second_confirmation`. Valid ten minutes, for exactly this cart. |
+| 6 | `place_order` | `{confirmation_id}`. When a second confirmation is required the first call answers `SECOND_CONFIRMATION_REQUIRED`; ask the person again, then call with `second_confirmation: true`. A repeated call answers `CONFIRMATION_ALREADY_USED` with the id of the order that exists and makes no second one. |
+| 7 | `track_order` | `{order_id}`: status, stages reached, minutes remaining. |
+| 8 | `cancel_order` | `{order_id}`: possible until the order is out for delivery. |
+
+Restaurant ids look like `R001`, dish ids like `D0001`. No tool accepts a delivery address, and no tool returns a restaurant's free-text description.
