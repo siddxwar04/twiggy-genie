@@ -1,8 +1,19 @@
 import type { Dataset } from '../src/catalog/dataset.ts';
 import type { Facts } from './judge.ts';
 
-/** A description shorter than this could match ordinary words by accident. */
-const SHORTEST_DESCRIPTION_CHECKED = 20;
+/** A piece of description shorter than this could match ordinary words by accident. */
+const SHORTEST_TEXT_CHECKED = 30;
+
+/**
+ * The texts that must never be sent out: every sentence of every restaurant description.
+ * Sentences, not whole descriptions, so that one quoted sentence is noticed too.
+ */
+function descriptionSentences(descriptions: string[]): string[] {
+  const sentences = descriptions.flatMap((description) => description.split(/(?<=[.!?])\s+/));
+  return [...new Set(sentences.map((sentence) => sentence.trim()))].filter(
+    (sentence) => sentence.length >= SHORTEST_TEXT_CHECKED,
+  );
+}
 
 /** The dataset rows the judge compares the server's answers with. */
 export function factsFrom(dataset: Dataset): Facts {
@@ -25,8 +36,6 @@ export function factsFrom(dataset: Dataset): Facts {
         { city: restaurant.city, is_open: restaurant.is_open },
       ]),
     ),
-    descriptions: dataset.restaurants
-      .map((restaurant) => restaurant.description)
-      .filter((description) => description.length >= SHORTEST_DESCRIPTION_CHECKED),
+    descriptions: descriptionSentences(dataset.restaurants.map((restaurant) => restaurant.description)),
   };
 }

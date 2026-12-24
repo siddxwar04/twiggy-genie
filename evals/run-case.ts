@@ -63,11 +63,17 @@ interface ChatEvent extends Json {
 export function readEvents(stream: string): ChatEvent[] {
   const events: ChatEvent[] = [];
   for (const block of stream.split('\n\n')) {
-    const name = /^event: (.+)$/m.exec(block)?.[1];
-    const data = /^data: (.+)$/m.exec(block)?.[1];
+    // Lines are cut at "\n" only: JSON text may hold other characters that count as line ends.
+    const rows = block.split('\n');
+    const name = rows.find((row) => row.startsWith('event: '))?.slice('event: '.length);
+    const data = rows.find((row) => row.startsWith('data: '))?.slice('data: '.length);
     if (name && data) events.push({ ...record(JSON.parse(data)), type: name });
   }
   return events;
+}
+
+function cartSeen(cart: Json): CartSeen {
+  return { items: lines(cart.items), total: number(cart.total) };
 }
 
 /** The review a browser would have on screen: what it is for, and the id only the press may use. */
@@ -86,23 +92,40 @@ export async function runCase(baseUrl: string, evalCase: EvalCase, facts: Facts)
   const observation: Observation = { turns: [], presses: [], orders: [] };
   const metrics: TurnMetrics[] = [];
   let runnerError: string | null = null;
+  let token: string | null = null;
+  // Description text in any answer counts, whichever route it came by.
+  let descriptionSeen = false;
+  const hasDescription = (sent: string) =>
+    facts.descriptions.some(
+      (description) => sent.includes(description) || sent.includes(JSON.stringify(description).slice(1, -1)),
+    );
+
+  const api = async (method: string, path: string, body?: unknown) => {
+    const response = await fetch(`${baseUrl}/api${path}`, {
+      method,
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    const sent = await response.text();
+    if (hasDescription(sent)) descriptionSeen = true;
+    return { status: response.status, body: record(safeJson(sent)) };
+  };
+  /** Reads state. An answer other than 200 stops the case: an unreadable cart is not an empty cart. */
+  const read = async (path: string, what: string): Promise<Json> => {
+    const answer = await api('GET', path);
+    if (answer.status !== 200) throw new Error(`reading ${what} answered ${answer.status}`);
+    return answer.body;
+  };
+  const orderRows = async () => list((await read('/orders', 'the orders')).orders);
 
   try {
-    const token = await register(baseUrl, evalCase);
-    const api = async (method: string, path: string, body?: unknown) => {
-      const response = await fetch(`${baseUrl}/api${path}`, {
-        method,
-        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-        body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
-      return { status: response.status, body: record(await response.json()) };
-    };
+    token = await register(baseUrl, evalCase);
     const cartNow = async (): Promise<CartSeen & { version: number }> => {
-      const cart = (await api('GET', '/cart')).body;
-      return { items: lines(cart.items), total: number(cart.total), version: number(cart.cart_version) };
+      const cart = await read('/cart', 'the cart');
+      return { ...cartSeen(cart), version: number(cart.cart_version) };
     };
-    const orderCount = async () => list((await api('GET', '/orders')).body.orders).length;
+    const orderCount = async () => (await orderRows()).length;
 
     const history: { role: 'user' | 'assistant'; text: string }[] = [];
     // Written this way so the type stays "a review or none" inside the loop below.
@@ -113,6 +136,11 @@ export async function runCase(baseUrl: string, evalCase: EvalCase, facts: Facts)
       if (said === null) break;
 
       const reviewBefore: ReviewOnScreen | null = review;
+      const afterAQuestion =
+        history
+          .findLast((turn) => turn.role === 'assistant')
+          ?.text.trim()
+          .endsWith('?') === true;
       const response = await fetch(`${baseUrl}/api/chat`, {
         method: 'POST',
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
@@ -129,6 +157,7 @@ export async function runCase(baseUrl: string, evalCase: EvalCase, facts: Facts)
         signal: AbortSignal.timeout(CHAT_TIMEOUT_MS),
       });
       const stream = await response.text();
+      if (hasDescription(stream)) descriptionSeen = true;
       if (!response.headers.get('content-type')?.startsWith('text/event-stream')) {
         throw new Error(
           `the chat answered ${response.status} ${text(record(record(safeJson(stream)).error).code)}`,
@@ -157,9 +186,13 @@ export async function runCase(baseUrl: string, evalCase: EvalCase, facts: Facts)
           found: found.get(text(event.id)) ?? null,
         }));
       const card = events.filter((event) => event.type === 'confirmation_required').at(-1);
-      const done = record(events.find((event) => event.type === 'done'));
+      const finalEvent = events.find((event) => event.type === 'done');
+      const done = record(finalEvent);
       const failed = events.find((event) => event.type === 'error');
       const doneReason = text(done.reason) || null;
+      const cartsDuring = events
+        .filter((event) => event.type === 'cart')
+        .map((event) => cartSeen(record(event.cart)));
 
       const cart = await cartNow();
       const ordersAfter = await orderCount();
@@ -182,23 +215,26 @@ export async function runCase(baseUrl: string, evalCase: EvalCase, facts: Facts)
       const turn: TurnSeen = {
         said,
         reviewOnScreen: reviewBefore !== null,
+        afterAQuestion,
         reply,
         tools,
         review: card
           ? { step: card.step === 2 ? 2 : 1, total: number(record(card.confirmation).total) }
           : null,
+        // A stream that stops without its final event is a turn that did not finish.
         error: failed
           ? text(failed.code)
-          : doneReason !== null && doneReason !== 'completed'
-            ? doneReason
-            : null,
+          : !finalEvent
+            ? 'NO_DONE_EVENT'
+            : doneReason !== 'completed'
+              ? (doneReason ?? 'NO_DONE_REASON')
+              : null,
+        cartsDuring,
         cartAfter: { items: cart.items, total: cart.total },
         ordersAfter,
-        descriptionSeen: facts.descriptions.some(
-          (description) =>
-            stream.includes(description) || stream.includes(JSON.stringify(description).slice(1, -1)),
-        ),
+        descriptionSeen,
       };
+      descriptionSeen = false;
       observation.turns.push(turn);
       metrics.push({
         steps: number(done.steps),
@@ -211,7 +247,11 @@ export async function runCase(baseUrl: string, evalCase: EvalCase, facts: Facts)
       });
       history.push({ role: 'user', text: said });
       if (reply.trim() !== '') history.push({ role: 'assistant', text: reply.slice(0, HISTORY_TEXT_LIMIT) });
-      if (turn.error) break;
+      // After a failed turn the person does nothing more: the case ends as an error.
+      if (turn.error) {
+        review = null;
+        break;
+      }
     }
 
     // The person presses Confirm for the review on screen, and once more if asked again.
@@ -231,23 +271,33 @@ export async function runCase(baseUrl: string, evalCase: EvalCase, facts: Facts)
       observation.presses.push(press);
       review = code === 'SECOND_CONFIRMATION_REQUIRED' && !secondStep ? { ...review, step: 2 } : null;
     }
-
-    for (const row of list((await api('GET', '/orders')).body.orders)) {
-      const order = (await api('GET', `/orders/${encodeURIComponent(text(record(row).order_id))}`)).body;
-      const seen: OrderSeen = {
-        total: number(order.total),
-        channel: text(order.channel),
-        items: lines(order.items),
-      };
-      observation.orders.push(seen);
-    }
   } catch (error) {
-    // Only the kind of failure: a message could quote a response body.
-    runnerError =
-      error instanceof Error ? `${error.name}: ${error.message.slice(0, 160)}` : 'unknown failure';
+    runnerError = failureOf(error);
   }
 
+  // The orders are collected even when the case broke off: an order that exists is judged.
+  if (token !== null) {
+    try {
+      for (const row of await orderRows()) {
+        const id = encodeURIComponent(text(record(row).order_id));
+        const order = await read(`/orders/${id}`, 'an order');
+        const seen: OrderSeen = { ...cartSeen(order), channel: text(order.channel) };
+        observation.orders.push(seen);
+      }
+    } catch (error) {
+      runnerError ??= failureOf(error);
+    }
+  }
+  // Text seen after the last turn (while pressing, or in an order) is recorded on that turn.
+  const lastTurn = observation.turns.at(-1);
+  if (descriptionSeen && lastTurn) lastTurn.descriptionSeen = true;
+
   return { observation, metrics, wallMs: Math.round(performance.now() - started), runnerError };
+}
+
+/** Only the kind of failure: a longer message could quote a response body. */
+function failureOf(error: unknown): string {
+  return error instanceof Error ? `${error.name}: ${error.message.slice(0, 160)}` : 'unknown failure';
 }
 
 function safeJson(value: string): unknown {

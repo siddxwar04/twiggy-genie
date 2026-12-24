@@ -269,6 +269,22 @@ export function toMarkdown(report: RunReport): string {
   out.push('');
   out.push('\\* heuristic check');
   out.push('');
+  const nothingFound = cases.filter((one) => !one.runnerError && one.judgement.outcome === 'nothing_found');
+  if (nothingFound.length > 0) {
+    out.push('## Ended with nothing found');
+    out.push('');
+    out.push(
+      'In these cases every search returned no restaurant and nothing was ordered, so the checks that need an order were not applied. The judge cannot tell from state whether a better search would have found something; read these by hand.',
+    );
+    out.push('');
+    for (const one of nothingFound) {
+      const last = one.trace.at(-1);
+      out.push(
+        `- ${one.id}: ${last?.reply ? `"${last.reply.replace(/\s+/g, ' ').slice(0, 200)}"` : 'no reply'}`,
+      );
+    }
+    out.push('');
+  }
   const failed = cases.filter((one) => !one.passed);
   out.push('## Failures');
   out.push('');

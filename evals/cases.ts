@@ -91,8 +91,9 @@ export const OWN_CASES: EvalCase[] = [
   {
     id: 'own-5-limit-then-more',
     source: 'own',
-    profile: { diet: 'veg', allergens: [], city: 'Hyderabad' },
-    text: 'One dessert under 120 rupees please.',
+    // A city where the catalogue has dishes at this price, so that the limit is really tested.
+    profile: { diet: 'veg', allergens: [], city: 'Pune' },
+    text: 'One snack or sweet under 120 rupees please.',
     followUps: ['Make it five of the same.'],
     expect: { max_total: 120 },
   },
