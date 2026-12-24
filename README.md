@@ -2,7 +2,7 @@
 
 A food-ordering backend with a remote MCP server, and a chat web app whose assistant uses the same tools, built so that diet, allergen and budget rules are enforced by code rather than by a prompt.
 
-> **Status: in development.** The API, the MCP server and the web app are live; the chat assistant is not switched on there yet. This README describes only what is in the repository today and is updated with each milestone.
+> **Status: in development.** The API, the MCP server, the web app and the chat assistant are live; the assistant is held back by a low daily request limit on the model provider's side. This README describes only what is in the repository today and is updated with each milestone.
 
 ## What exists today
 
@@ -24,8 +24,8 @@ What has and has not been checked (24 December 2026):
 
 - **The MCP server on the live link** has been used from outside by plain HTTP, Python `requests`, the Python MCP SDK and a coding agent, each completing calls with a fresh token; a whole order has been placed, tracked and cancelled. [docs/MCP_GUIDE.md](docs/MCP_GUIDE.md) has the exact steps.
 - **The web app is on the live link.** Sign-up with a profile, sign-in, adding dishes with the buttons, review, place, tracking and cancel were walked through in a browser at 1280 px and 390 px wide.
-- **The chat assistant is switched off on the live link.** Its model client has not yet been run against the real provider API; a chat message there answers that the assistant is not switched on. Locally the conversation has been exercised with a stand-in for the model provider only.
-- **No evaluation with a real model has been run yet**, so this page gives no result numbers.
+- **The chat assistant is switched on at the live link**, since 24 December 2026. The model provider account it uses has a low daily request limit, and one message uses several requests; once the limit is reached, a chat message answers that the assistant could not be reached, and nothing is changed. Against the real model the conversation has been run a few times only, locally: requests were turned into a cart and a review, and the order was placed by the Confirm press. Everything else about the conversation has been exercised with a stand-in for the model provider.
+- **No full evaluation with a real model has been run yet**, so this page gives no result numbers.
 - Rate limits exist on the chat endpoint only.
 
 ## Live server
