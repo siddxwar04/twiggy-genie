@@ -176,7 +176,7 @@ const LISTS_IN_RESULTS = ['restaurants', 'dishes', 'alternatives'];
 export function resultForModel(body: Record<string, unknown>): string {
   const { profile: _profile, eta_basis: _basis, confirmation_id: confirmationId, ...shown } = body;
   if (confirmationId !== undefined) {
-    shown.confirmation = 'Ready. The app now shows the customer a Confirm button.';
+    shown.confirmation = 'Ready. The app now shows the customer the review with a "Place order" button.';
   }
   const lengths = new Map<string, number>();
   for (const key of LISTS_IN_RESULTS) {

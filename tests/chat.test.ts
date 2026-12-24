@@ -227,7 +227,9 @@ describe('one chat turn', () => {
     const seen = everythingTheModelSaw();
     expect(seen).not.toContain(id);
     expect(seen).not.toContain(user.token);
-    expect(seen).toContain('Confirm button');
+    // The model is told the button's real label, so its reply names what is on the screen.
+    expect(seen).toContain('The app now shows the customer the review');
+    expect(seen).toContain('Place order');
   });
 
   it('gives the model a fresh snapshot of the cart, so "make it two" has something to refer to', async () => {
