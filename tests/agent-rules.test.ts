@@ -342,6 +342,68 @@ describe('what the model is given', () => {
   });
 });
 
+describe('a confirmation word with nothing to confirm is answered by code', () => {
+  /** A shop whose cart holds the given lines. */
+  function shopWith(items: unknown[]) {
+    const calls: string[] = [];
+    const session: McpSession = {
+      listTools: async () => MODEL_TOOLS.map((name) => ({ name, description: '', parameters: {} })),
+      call: async (name) => {
+        calls.push(name);
+        return { ok: true, body: { ok: true, items, total: 0, constraints: { max_total: null } } };
+      },
+      close: async () => undefined,
+    };
+    return { session, calls };
+  }
+  const play = async (
+    items: unknown[],
+    text: string,
+    history: { role: 'user' | 'assistant'; text: string }[] = [],
+  ) => {
+    const { session, calls } = shopWith(items);
+    const model = scriptedModel();
+    model.play([{ text: 'from the model' }]);
+    const events: AgentEvent[] = [];
+    const summary = await runTurn({ model, session }, { history, text }, (event) => events.push(event));
+    const said = events.flatMap((event) => (event.type === 'text' ? [event.text] : []));
+    return { summary, events, said, calls, modelRequests: model.requests.length };
+  };
+
+  it.each(['yes', 'Confirm.', 'place order', ' GO AHEAD! '])(
+    '%j with an empty cart: a question, nothing changed, the model is not asked',
+    async (text) => {
+      const turn = await play([], text);
+      expect(turn.modelRequests).toBe(0);
+      expect(turn.calls).toEqual(['view_cart']);
+      expect(turn.said).toHaveLength(1);
+      expect(turn.said[0]).toMatch(/nothing .* to confirm/i);
+      expect(turn.said[0]?.trim().endsWith('?')).toBe(true);
+      expect(turn.events.map((event) => event.type)).toEqual(['cart', 'text', 'done']);
+      expect(turn.summary).toMatchObject({ reason: 'completed', inputTokens: 0, outputTokens: 0 });
+    },
+  );
+
+  it('"yes" after the assistant asked a question answers that question: it goes to the model', async () => {
+    const turn = await play([], 'yes', [
+      { role: 'user', text: 'something to eat' },
+      { role: 'assistant', text: 'Would you like South Indian?' },
+    ]);
+    expect(turn.modelRequests).toBe(1);
+    expect(turn.said).toEqual(['from the model']);
+  });
+
+  it('"place order" with dishes in the cart goes to the model, which can prepare the review', async () => {
+    const turn = await play([{ dish_id: 'D9001', quantity: 1 }], 'place order');
+    expect(turn.modelRequests).toBe(1);
+  });
+
+  it('an ordinary message with an empty cart goes to the model', async () => {
+    const turn = await play([], 'yes please, a dosa');
+    expect(turn.modelRequests).toBe(1);
+  });
+});
+
 describe('a turn that cannot finish', () => {
   /** A shop that answers every call with an empty cart and records the calls. */
   function fakeSession(fail: (name: string) => boolean = () => false) {

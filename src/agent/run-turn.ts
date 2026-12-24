@@ -2,6 +2,7 @@ import type { McpSession, ToolOutcome } from './mcp-session.ts';
 import { type ChatMessage, type ChatModel, ModelError, type ToolCall, type ToolDefinition } from './model.ts';
 import { askedLastTurn, buildMessages, type HistoryTurn } from './prompt.ts';
 import { statedLimit } from './stated-limit.ts';
+import { isTypedConfirm } from './typed-confirm.ts';
 
 // One turn of the chat agent: the person's message in, a stream of events out.
 //
@@ -148,6 +149,10 @@ const CONFIRMATION_FIELDS = [
   'second_confirmation_reasons',
 ];
 
+/** What the app says to a bare "yes" or "confirm" when the cart is empty and nothing was asked. */
+const NOTHING_TO_CONFIRM =
+  'There is nothing waiting to confirm, and your cart is empty. What would you like to order?';
+
 /** The cart as the browser shows it, taken from a `view_cart` or `add_to_cart` result. */
 export function cartEvent(body: Record<string, unknown>): AgentEvent {
   return { type: 'cart', cart: pick(body, CART_FIELDS) };
@@ -256,6 +261,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
   let tools: ToolDefinition[];
   let messages: ChatMessage[];
   let limit: number | null;
+  let nothingToConfirm = false;
   try {
     // A limit in this message is stored on the server first, by this code, whatever the model
     // goes on to do. `preview_order` is the tool that stores one without changing the cart;
@@ -268,6 +274,12 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
     const cart = await session.call('view_cart', {});
     if (!cart.ok) throw new Error('view_cart was refused');
     emit(cartEvent(cart.body));
+
+    // "Yes" or "confirm" with an empty cart, and no question of ours to answer, has nothing
+    // it could mean. Code says so and the model is not asked: a model given a bare "yes"
+    // chose a dish by itself and prepared an order for it.
+    const cartIsEmpty = Array.isArray(cart.body.items) && cart.body.items.length === 0;
+    nothingToConfirm = isTypedConfirm(input.text) && cartIsEmpty && !askedLastTurn(input.history);
 
     const offered = await session.listTools();
     tools = offered.filter((tool) => MODEL_TOOLS.includes(tool.name));
@@ -290,6 +302,10 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
       retryable: true,
     });
     return finish('error');
+  }
+  if (nothingToConfirm) {
+    emit({ type: 'text', text: NOTHING_TO_CONFIRM });
+    return finish('completed');
   }
 
   /** Runs one tool call for the model and returns what the model is told about it. */
