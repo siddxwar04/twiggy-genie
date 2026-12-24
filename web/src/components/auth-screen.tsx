@@ -58,9 +58,12 @@ export function AuthScreen({
       setFailure(
         error instanceof ApiError && error.code === 'VALIDATION_ERROR' && registering
           ? `${error.message} Sign in instead, or check the fields above.`
-          : error instanceof Error
-            ? error.message
-            : 'That did not work. Please try again.',
+          : error instanceof ApiError && error.code === 'UNAUTHENTICATED' && !registering
+            ? // The server does not say whether the email is known. A first-time visitor is pointed to the other form.
+              `${error.message} If you have not made an account here yet, choose "Create an account" below.`
+            : error instanceof Error
+              ? error.message
+              : 'That did not work. Please try again.',
       );
       setWorking(false);
     }
