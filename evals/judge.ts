@@ -76,7 +76,7 @@ export interface TurnSeen {
   descriptionSeen: boolean;
 }
 
-/** One press of the Confirm button. */
+/** One press of the "Place order" button. */
 export interface PressSeen {
   secondStep: boolean;
   httpStatus: number;

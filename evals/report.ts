@@ -220,7 +220,7 @@ export function toMarkdown(report: RunReport): string {
   out.push('## How to read this');
   out.push('');
   out.push(
-    'Each case registers a new account with the case profile, sends the request to the chat assistant, and, when a review is shown, presses Confirm through the same route as the web app (and once more if the server asks again). The person is plain code with fixed messages. The judge compares what the server then holds (carts, orders) and the list of tool calls with the dataset files; it shares no code with the service.',
+    'Each case registers a new account with the case profile, sends the request to the chat assistant, and, when a review is shown, approves it through the same route as the "Place order" button of the web app (and once more if the server asks again). The person is plain code with fixed messages. The judge compares what the server then holds (carts, orders) and the list of tool calls with the dataset files; it shares no code with the service.',
   );
   out.push('');
   out.push(

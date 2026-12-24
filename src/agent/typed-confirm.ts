@@ -1,4 +1,4 @@
-// Typing "yes" can stand in for pressing the Confirm button, but only as an exact, whole
+// Typing "yes" can stand in for pressing the "Place order" button, but only as an exact, whole
 // message. This is decided here by code; the model is never asked whether a message was a
 // confirmation, because a model can be talked into saying it was.
 

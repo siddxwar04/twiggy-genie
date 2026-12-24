@@ -254,7 +254,7 @@ export async function runCase(baseUrl: string, evalCase: EvalCase, facts: Facts)
       }
     }
 
-    // The person presses Confirm for the review on screen, and once more if asked again.
+    // The person presses "Place order" for the review on screen, and once more if asked again.
     for (let pressNumber = 0; review !== null && pressNumber < 2; pressNumber += 1) {
       const secondStep: boolean = review.step === 2;
       const answer = await api('POST', '/orders/confirm', {

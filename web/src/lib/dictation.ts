@@ -1,7 +1,7 @@
 // Speaking instead of typing. The browser records a short clip, the server turns it into
 // text, and the text fills the message box. Nothing is sent to the assistant from here: the
 // person reads the words and presses Send, so a spoken "yes" is never an approval by itself.
-// (Browsers' own speech recognition is not used: it failed in two of the three we tried.)
+// (Browsers' own speech recognition is not used: it gave no words in any of the three we tried.)
 
 /** The longest clip that is recorded; recording stops by itself after this. */
 export const MAX_CLIP_MS = 20_000;

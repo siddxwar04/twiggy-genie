@@ -19,8 +19,8 @@ import { createMessageLimiter, createUserTokenBudget, recordUsage, tokensUsedTod
 // The chat app's three routes.
 //
 //   POST /api/chat                one agent turn, answered as a stream of events
-//   POST /api/orders/confirm      the Confirm button
-//   POST /api/orders/:id/cancel   the Cancel button
+//   POST /api/orders/confirm      the "Place order" button
+//   POST /api/orders/:id/cancel   the "Cancel order" button
 //
 // An order is placed or cancelled only by the last two, or by a typed "yes" that code
 // matched against a card on screen. Each of those records the person's approval and then
