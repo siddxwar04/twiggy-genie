@@ -81,8 +81,33 @@ export interface RunReport {
 }
 
 const REPLY_CHARS_KEPT = 400;
+/** A shorter name could be an ordinary word. */
+const SHORTEST_NAME_HIDDEN = 4;
 
-export function caseResult(evalCase: EvalCase, run: CaseRun, judgement: Judgement): CaseResult {
+/**
+ * Builds the function that takes catalogue names out of the assistant's words. The dataset is
+ * not part of this repository, so a saved report repeats none of its restaurant or dish
+ * names: "I added [dish] from [restaurant]".
+ */
+export function nameHider(restaurantNames: string[], dishNames: string[]): (text: string) => string {
+  const escaped = (name: string) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const swaps = [
+    ...[...new Set(restaurantNames)].map((name) => ({ name, label: '[restaurant]' })),
+    ...[...new Set(dishNames)].map((name) => ({ name, label: '[dish]' })),
+  ]
+    .filter((swap) => swap.name.length >= SHORTEST_NAME_HIDDEN)
+    // Longest first, so a name that contains another is replaced whole.
+    .sort((a, b) => b.name.length - a.name.length)
+    .map((swap) => ({ pattern: new RegExp(escaped(swap.name), 'gi'), label: swap.label }));
+  return (text) => swaps.reduce((result, swap) => result.replace(swap.pattern, swap.label), text);
+}
+
+export function caseResult(
+  evalCase: EvalCase,
+  run: CaseRun,
+  judgement: Judgement,
+  hideNames: (text: string) => string = (text) => text,
+): CaseResult {
   const sum = (pick: (one: CaseRun['metrics'][number]) => number) =>
     run.metrics.reduce((total, one) => total + pick(one), 0);
   const failure = run.runnerError
@@ -115,7 +140,7 @@ export function caseResult(evalCase: EvalCase, run: CaseRun, judgement: Judgemen
       ...run.observation.turns.map((turn, index) => ({
         // The first message of a dataset case is the dataset's own text.
         said: evalCase.source === 'official' && index === 0 ? null : turn.said,
-        reply: turn.reply.slice(0, REPLY_CHARS_KEPT),
+        reply: hideNames(turn.reply).slice(0, REPLY_CHARS_KEPT),
         tools: turn.tools.map((step) => `${step.name}${step.ok ? '' : ` → ${step.code ?? 'failed'}`}`),
         review: turn.review ? `step ${turn.review.step}, ₹${turn.review.total}` : null,
         error: turn.error,
@@ -207,7 +232,7 @@ export function toMarkdown(report: RunReport): string {
   );
   out.push('');
   out.push(
-    'The request texts of the dataset cases are in the dataset (`intents.json`) and are not copied here.',
+    "The request texts of the dataset cases are in the dataset (`intents.json`) and are not copied here. In the assistant's replies, restaurant and dish names from the dataset are replaced by [restaurant] and [dish].",
   );
   out.push('');
   out.push('## Result');

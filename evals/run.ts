@@ -21,7 +21,7 @@ import { type EvalCase, OWN_CASES, officialCases } from './cases.ts';
 import { factsFrom } from './facts.ts';
 import { judge } from './judge.ts';
 import { startLocalServer } from './local-server.ts';
-import { type CaseResult, caseResult, type RunReport, summarise, toMarkdown } from './report.ts';
+import { type CaseResult, caseResult, nameHider, type RunReport, summarise, toMarkdown } from './report.ts';
 import { runCase } from './run-case.ts';
 
 const { values: args } = parseArgs({
@@ -52,6 +52,10 @@ const dataset = parseDataset({
   dishes: JSON.parse(dishesFile.toString('utf8')),
 });
 const facts = factsFrom(dataset);
+const hideNames = nameHider(
+  dataset.restaurants.map((restaurant) => restaurant.name),
+  dataset.dishes.map((dish) => dish.name),
+);
 const allCases: EvalCase[] = [
   ...officialCases(JSON.parse((await readData('intents.json')).toString('utf8'))),
   ...OWN_CASES,
@@ -97,6 +101,10 @@ async function inParallel<Item, Result>(items: Item[], width: number, work: (ite
 
 const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 let broken = false;
+// This many cases in a row ending with "the model could not be reached" means the provider
+// is refusing requests (a wrong key, an exhausted quota, a rate limit). The run is stopped
+// and no report is written: it would say nothing about the assistant.
+const REFUSALS_THAT_STOP_A_RUN = 5;
 
 for (let run = 1; run <= runs; run += 1) {
   const local =
@@ -111,19 +119,32 @@ for (let run = 1; run <= runs; run += 1) {
 
   let results: CaseResult[];
   let modelSeen: string | null = null;
+  let refusedInARow = 0;
+  let stopped = false;
   try {
-    results = await inParallel(cases, concurrency, async (evalCase) => {
+    const played = await inParallel(cases, concurrency, async (evalCase) => {
+      if (stopped) return null;
       const played = await runCase(baseUrl, evalCase, facts);
+      refusedInARow = played.observation.turns.at(-1)?.error === 'MODEL_UNAVAILABLE' ? refusedInARow + 1 : 0;
+      if (refusedInARow >= REFUSALS_THAT_STOP_A_RUN) stopped = true;
       modelSeen ??= played.metrics.find((one) => one.model)?.model ?? null;
-      const result = caseResult(evalCase, played, judge(evalCase, played.observation, facts));
+      const result = caseResult(evalCase, played, judge(evalCase, played.observation, facts), hideNames);
       const violations = result.judgement.violations.map((violation) => violation.kind).join(', ');
       console.log(
         `  ${result.passed ? 'pass' : 'FAIL'}  ${result.id}  ${result.judgement.outcome}  ${(result.wallMs / 1000).toFixed(1)} s${result.failure ? `  (${result.failure}${violations ? `: ${violations}` : ''})` : ''}`,
       );
       return result;
     });
+    results = played.filter((one) => one !== null);
   } finally {
     await local?.close();
+  }
+  if (stopped) {
+    console.error(
+      `\nStopped: ${REFUSALS_THAT_STOP_A_RUN} cases in a row ended because the model provider could not be reached or refused the request. Check the key, the account's quota and its rate limits. No report was written.`,
+    );
+    broken = true;
+    break;
   }
 
   const model = modelSeen ?? (remote ? 'unknown' : config.llmModel);

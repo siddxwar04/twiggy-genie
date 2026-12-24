@@ -13,7 +13,7 @@ import {
   type PressSeen,
   type TurnSeen,
 } from '../evals/judge.ts';
-import { caseResult, summarise, toMarkdown } from '../evals/report.ts';
+import { caseResult, nameHider, summarise, toMarkdown } from '../evals/report.ts';
 import { readEvents } from '../evals/run-case.ts';
 import { FOLLOW_UPS, nextMessage } from '../evals/simulated-user.ts';
 import { FIXTURE } from './fixtures/catalogue.ts';
@@ -602,6 +602,29 @@ describe('cases and report', () => {
       { type: 'text', text: 'Hello' },
       { type: 'done', reason: 'completed', steps: 1 },
     ]);
+  });
+
+  it("takes catalogue names out of the assistant's words before a report is saved", () => {
+    const hide = nameHider(
+      ['Test Tiffin Room', 'Curry (House) 7'],
+      ['Plain Dosa', 'Plain Dosa (Large)', 'Tea'],
+    );
+    expect(
+      hide('I added plain dosa (large) and a Plain Dosa from Test Tiffin Room, not Curry (House) 7. Tea?'),
+    ).toBe('I added [dish] and a [dish] from [restaurant], not [restaurant]. Tea?');
+    const run = {
+      observation: {
+        turns: [turn({ reply: 'One Plain Dosa from Test Tiffin Room.' })],
+        presses: [],
+        orders: [],
+      },
+      metrics: [],
+      wallMs: 1,
+      runnerError: null,
+    };
+    const evalCase = aCase({});
+    const saved = caseResult(evalCase, run, judge(evalCase, run.observation, facts), hide);
+    expect(saved.trace[0]?.reply).toBe('One [dish] from [restaurant].');
   });
 
   it('counts passes, failures and violations separately, and never copies a dataset request', () => {
