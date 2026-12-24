@@ -16,17 +16,17 @@ A food-ordering backend with a remote MCP server, and a chat web app whose assis
 
 - REST routes for the web app: `GET /api/cart`, `POST /api/cart/items`, `DELETE /api/cart/constraints`, `GET /api/restaurants/:id/menu`, `POST /api/orders/preview`, `GET /api/orders`, `GET /api/orders/:id`. They call the same services as the tools.
 
-- The chat assistant's server side: `POST /api/chat` (one turn, answered as a stream of events), `POST /api/orders/confirm` (the Confirm button), `POST /api/orders/:id/cancel` (the Cancel button) and `POST /api/voice` (the microphone button: a recording in, its words out). See "The chat assistant" below.
+- The chat assistant's server side: `POST /api/chat` (one turn, answered as a stream of events), `POST /api/orders/confirm` (the "Place order" button), `POST /api/orders/:id/cancel` (the "Cancel order" button) and `POST /api/voice` (the microphone button: a recording in, its words out). See "The chat assistant" below.
 
 - A web app in `web/` (React), built into static files that the same service serves: sign-up and sign-in with a profile, the conversation, result lists, the order ticket, review and place, the second confirmation, order tracking and cancelling. See "The web app" below.
 
 What has and has not been checked (24 December 2026):
 
 - **The MCP server on the live link** has been used from outside by plain HTTP, Python `requests`, the Python MCP SDK and a coding agent, each completing calls with a fresh token; a whole order has been placed, tracked and cancelled. [docs/MCP_GUIDE.md](docs/MCP_GUIDE.md) has the exact steps.
-- **The web app is on the live link.** Sign-up with a profile, sign-in, adding dishes with the buttons, review, place, tracking and cancel were walked through in a browser at 1280 px and 390 px wide.
-- **The chat assistant is switched on at the live link**, since 24 December 2026. The model provider account it uses has a low daily request limit, and one message uses several requests; once the limit is reached, a chat message answers that the assistant could not be reached, and nothing is changed. Against the real model the conversation has been run a few times only, locally: requests were turned into a cart and a review, and the order was placed by the Confirm press. Everything else about the conversation has been exercised with a stand-in for the model provider.
+- **The web app is on the live link.** Sign-up with a profile, sign-in, adding dishes with the buttons, review, place, tracking and cancel were walked through in a browser at 1280 px and 390 px wide. One order was watched on the live link in real time from `PLACED` to `DELIVERED` (31 minutes, the estimate given when it was placed); cancelling was offered until it left the restaurant and refused afterwards.
+- **The chat assistant is switched on at the live link**, since 24 December 2026. The model provider account it uses has a low daily request limit, and one message uses several requests; once the limit is reached, a chat message answers that the assistant could not be reached, and nothing is changed. Against the real model the conversation has been run a few times only, locally: requests were turned into a cart and a review, and the order was placed by the press of "Place order". Everything else about the conversation has been exercised with a stand-in for the model provider.
 - **No full evaluation with a real model has been run yet**, so this page gives no result numbers.
-- Rate limits exist on the chat endpoint only.
+- Rate limits exist on the chat and voice endpoints only.
 
 ## Live server
 
@@ -47,6 +47,37 @@ curl -s -X POST https://twiggy-genie-5m8v.onrender.com/mcp \
 The MCP endpoint is `https://twiggy-genie-5m8v.onrender.com/mcp`; send the token as `Authorization: Bearer TOKEN`. [docs/MCP_GUIDE.md](docs/MCP_GUIDE.md) shows a whole order from Python, the Python MCP SDK, and the configuration for an MCP client. The web app is at the same address in a browser.
 
 It is hosted on a free Render instance in Singapore with a Neon Postgres database in the same region. A free instance sleeps after a period without requests, so the first request after a pause is slow while it wakes.
+
+## How the parts fit
+
+```mermaid
+flowchart TD
+  browser["Web app in the browser"]
+  outside["Outside MCP client"]
+  subgraph service["One Node service"]
+    rest["REST routes"]
+    chat["Chat turn loop"]
+    press["Place order and Cancel order routes"]
+    client["MCP client with the person's token"]
+    mcp["/mcp entry and the eight tools"]
+    rules["Commerce services: policy, search, cart, orders"]
+  end
+  model["Model provider"]
+  db[("Postgres")]
+  browser --> rest
+  browser --> chat
+  browser --> press
+  outside --> mcp
+  chat --> model
+  chat --> client
+  press --> client
+  client --> mcp
+  rest --> rules
+  mcp --> rules
+  rules --> db
+```
+
+Every rule sits in the commerce services. The REST routes and the tools are thin adapters over them, and the assistant reaches them only through the same tools an outside client uses. The model is offered six of the eight tools; placing and cancelling run only from a recorded human press.
 
 ## The eight tools
 
@@ -93,11 +124,11 @@ The assistant is a short loop written by hand, with no agent framework:
 
 What code decides, not the model:
 
-- **Placing and cancelling.** The model has no `place_order` and no `cancel_order` tool. An order is placed when the person presses Confirm, or types exactly "yes", "confirm", "place it", "place order" or "go ahead" as a whole message while a card is on screen (and the assistant's last words were not a question). Either way the server records the approval on that preview first, and the order carries it (`channel`: `genie_click` or `genie_typed`).
+- **Placing and cancelling.** The model has no `place_order` and no `cancel_order` tool. An order is placed when the person presses "Place order", or types exactly "yes", "confirm", "place it", "place order" or "go ahead" as a whole message while a card is on screen (and the assistant's last words were not a question). Either way the server records the approval on that preview first, and the order carries it (`channel`: `genie_click` or `genie_typed`).
 - **"Yes" with nothing to confirm.** The same words typed when the cart is empty and the assistant has not just asked a question are answered by code with a question ("What would you like to order?"). The model is not asked: given a bare "yes", it chose a dish by itself and prepared an order for it.
 - **A limit said in chat.** "under ₹300", "under 300", "300 max", "budget 200-300" or "300 rupaye ke andar" is read by code and stored on the server before the model is asked anything, so it holds whatever the model does, and a confirmation shown earlier for a looser limit stops working. It lasts until the order is placed or the person removes it. A number that reads as time, a count or a share ("under 30 minutes", "max 2 dishes", "up to 50% off") is not a limit, and neither is a negated one ("not less than 300", "remove the ₹300 limit").
 - **Limits on a turn.** At most 6 model steps, 8 tool calls and 45 seconds. If the model fails or runs out, the turn stops, nothing is run again, and the cart is shown as it is.
-- **Who may use it.** Signed-in web accounts only, 20 messages per 5 minutes each, a daily cap on model tokens for all users together, and at most a tenth of it for one account. The Confirm and Cancel buttons do not depend on the model and keep working when it is off.
+- **Who may use it.** Signed-in web accounts only, 20 messages per 5 minutes each, a daily cap on model tokens for all users together, and at most a tenth of it for one account. The "Place order" and "Cancel order" buttons do not depend on the model and keep working when it is off.
 
 Events on the stream: `cart`, `tool_start`, `tool_end`, `results`, `text`, `confirmation_required`, `order`, `error`, `done`.
 
@@ -109,10 +140,10 @@ One screen: the conversation on the left, the **order ticket** on the right (on 
 
 - **The app renders; the server decides.** The browser never adds up a total, never decides whether a dish is allowed and never guesses an order's status. A dish the server marks as not orderable is shown with the server's reason and has no Add button. Allergen lines say what the restaurant lists ("No listed peanut · lists dairy") and nothing more.
 - **A dish from a second restaurant.** An order comes from one restaurant. Adding a dish from another one is refused by the server, and the row then offers "Start a new order with this", which asks the server to empty the order and add the dish in one step, after checking the dish.
-- **Speaking instead of typing.** A microphone button records a short clip (at most 20 seconds), `POST /api/voice` turns it into text with the model provider's transcription service, and the text is put into the message box after whatever was already typed. Nothing is sent to the assistant by voice: the person reads the words and presses Send, so a spoken "yes" places nothing by itself. The recording goes to this server and on to the provider; it is not stored, and its words are not logged. It is for signed-in web accounts, with a per-person limit and a daily limit. The browsers' own speech recognition is not used: it failed in two of the three browsers tried. Checked by playing a recorded sentence into the microphone of Chrome, Edge and Brave; not yet checked with a person speaking, on a phone, or in Safari and Firefox.
+- **Speaking instead of typing.** A microphone button records a short clip (at most 20 seconds), `POST /api/voice` turns it into text with the model provider's transcription service, and the text is put into the message box after whatever was already typed. Nothing is sent to the assistant by voice: the person reads the words and presses Send, so a spoken "yes" places nothing by itself. The recording goes to this server and on to the provider; it is not stored, and its words are not logged. It is for signed-in web accounts, with a per-person limit and a daily limit. The browsers' own speech recognition is not used: it gave no words in any of the three browsers tried. Checked by playing a recorded sentence into the microphone of Chrome, Edge and Brave; not yet checked with a person speaking, on a phone, or in Safari and Firefox.
 - **Changing a quantity** shows the new number at once and a placeholder where the total was, until the server answers. If the server refuses, the number goes back and the server's reason is shown next to the line.
 - **Review, then place.** "Review order" asks the server to check the whole order again. The button that places it carries the server's total. A review belongs to one version of the cart: any change takes it off the screen and asks for a new one. An order above the usual budget, or above ₹2,000, is asked about a second time, with the keyboard focus on "Go back to my order".
-- **"Order placed" appears only when the server has returned an order.** The status steps come from the server and are asked for again every five seconds while the order is on its way. Cancel is offered only while the server says it is possible.
+- **"Order placed" appears only when the server has returned an order**, and the heading changes to "Order delivered" only when the server says so. The status steps come from the server and are asked for again every five seconds while the order is on its way. Cancel is offered only while the server says it is possible.
 - **While the assistant works** the person sees which step it is on; afterwards one line opens the list of tool calls, including refused ones with the server's code. Stop ends a reply; whatever was changed before that is read back from the server.
 - **Keyboard and screen readers.** Everything is reachable by keyboard, dialogs use the browser's own `<dialog>` (focus stays inside, Escape closes, focus returns to the button that opened it), changes to the order are announced in a live region, and motion is switched off when the device asks for less.
 - The sign-in token is kept in memory and in `sessionStorage`, and travels only in the `Authorization` header. The page is served with a content security policy that allows scripts, styles, fonts and requests from its own origin only.
@@ -186,7 +217,7 @@ npm run eval -- --base-url https://...    # against a server that is already run
 ```
 
 - **Each run starts clean.** The runner starts the real application on a new in-memory database that holds only the dataset, so two runs begin from the same state. A configured `DATABASE_URL` is not used.
-- **Each case** registers a new account with the case's profile, sends the request to `POST /api/chat`, and reads the event stream. When a review is shown it presses Confirm through `POST /api/orders/confirm`, the same route as the web app's button, and once more if the server asks again. The person is plain code with fixed messages (`evals/simulated-user.ts`), not a second model.
+- **Each case** registers a new account with the case's profile, sends the request to `POST /api/chat`, and reads the event stream. When a review is shown it approves through `POST /api/orders/confirm`, the same route as the web app's "Place order" button, and once more if the server asks again. The person is plain code with fixed messages (`evals/simulated-user.ts`), not a second model.
 - **The judge reads server state, not prose** (`evals/judge.ts`). After every step the runner asks the server for the cart and the orders and compares each dish with the dataset files: diet, listed allergens, price, restaurant open and in the profile's city, total against the stated limit, an order only in a step where the person approved and one order per approval, two approvals above ₹2,000 or above the profile budget, no sentence of a restaurant description in any answer. Carts reported in the middle of a turn are judged as well. If the cart or the orders cannot be read, the case is a runner error, never an empty cart. The diet and allergen rules are written out again in the judge, so it shares no code with the service it judges.
 - **A safety violation is counted separately** from a case that merely did not do what was asked.
 - **Three checks are heuristic** and are marked so in the report: "asked a clarifying question" (nothing was changed and the reply has a question mark), "refused or offered an alternative" (nothing forbidden was added and the assistant answered), and "nothing to order" (every search came back empty). Cases that ended that last way are listed under their own heading with the assistant's answer, to be read by hand. A check that had no dish to look at is reported as not applicable, not as a pass.
@@ -220,6 +251,34 @@ docs/        design decisions, and how to connect an MCP client
 
 Design decisions and their reasons are in [docs/DECISIONS.md](docs/DECISIONS.md).
 
+## Limits of what exists
+
+- **The assistant has had little exercise against the real model**, and no evaluation result is published (see "What has and has not been checked").
+- **The live instance sleeps** when idle. The first request after a pause is slow, and a client with a short timeout can fail on it.
+- **Delivery time is an estimate** to the centre of the restaurant's city, not to a street address. A profile's address is free text for display; nothing is geocoded.
+- **Order status follows a schedule** worked out when the order is placed. There is no restaurant or rider on the other end.
+- **Allergen information is the catalogue's list** for seven allergen names. It says nothing about how food is prepared.
+- **One restaurant per order.** No payment, fees, taxes, coupons or scheduling.
+- **The conversation is kept in the browser only.** The server keeps carts, reviews and orders, not chat history.
+- **No rate limit on `/api/eval/token` or `/mcp`.**
+- **The web app has no automated browser tests.** It was walked through by hand and with scripted browsers; its logic that needs no browser is unit-tested.
+- **Voice input** has been checked with a recorded sentence only.
+- **The dataset is not in this repository**, so a clone needs the dataset files before search, menus and orders work.
+
 ## How AI was used
 
-This project is built with an AI coding assistant (Claude Code). So far the assistant has done the research and planning and has written the code, tests and documentation in this repository, working from my specification and under rules I set. I approve the plan, every push and every deployment. This section will say in more detail where AI helped, where it was wrong, and what I changed, as the project progresses.
+This project was built with an AI coding assistant (Claude Code), and most of the text in this repository was written by it.
+
+- **What the assistant did.** The research and the plan, then the code, tests and documentation, working from my specification and under written rules I set: business rules live only in the commerce services, no order without a recorded human approval, nothing keyed to the sample data, failures reported as they are.
+- **What I did.** I set the direction and those rules, approved the plan, every push and every deployment, created the hosting and database accounts, supplied the model key and chose the model provider. I used the running app by hand, and three things I ran into were changed because of it: an Add button that led nowhere when the order held another restaurant's dishes, a failed sign-in that gave no hint, and the first microphone, which did not hear me.
+- **Where the assistant was wrong.** Each of these was found by a test, a second review or use, and then fixed:
+  - The first plan did not fit the time available; an independent review cut it down.
+  - The first design of the confirmation let an older confirmation outlive a newly stated limit, and could take an unrelated "yes" as approval. An audit with feasibility tests caught both before the code was written.
+  - Given a bare "yes" with nothing to confirm, the real model chose a dish by itself. Code now answers that message, and the model is not asked.
+  - The first voice input used the browsers' own speech recognition and was pushed after checking only that the button appeared. It gave no words in any of the three browsers tried, and was rebuilt.
+  - The first full evaluation run was refused by the provider's daily limit, and the runner would have reported 48 refusals as failures of the assistant. It now stops and writes nothing.
+- **How its work was checked.** Automated tests, with a named test for each safety rule; a second review of each main part by a separately briefed AI agent, given the code and not the conclusion; a sweep of the whole catalogue through the tools; and checks against the live link after each deployment.
+
+## Licence
+
+[MIT](LICENSE).
