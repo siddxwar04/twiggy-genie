@@ -22,12 +22,14 @@ import { Leader, Notice, Stepper } from './ui.tsx';
 
 const itemCount = (cart: Cart) => cart.items.reduce((sum, item) => sum + item.quantity, 0);
 
-/** The ticket's heading: it says "Order placed" only when the server has an order. */
+/**
+ * The ticket's heading: it names an order only when the server has one, and says "delivered"
+ * once the server does. A new draft, or a cancelled order, is "Your order".
+ */
 export function ticketTitle(state: OrderState): string {
   const drafting = state.cart !== null && state.cart.items.length > 0;
-  return state.order !== null && !drafting && state.order.status !== 'CANCELLED'
-    ? 'Order placed'
-    : 'Your order';
+  if (state.order === null || drafting || state.order.status === 'CANCELLED') return 'Your order';
+  return state.order.status === 'DELIVERED' ? 'Order delivered' : 'Order placed';
 }
 
 export function Ticket({
