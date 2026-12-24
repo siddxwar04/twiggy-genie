@@ -20,6 +20,9 @@ const cartItemSchema = z.object({
   dish_id: z.string().max(20),
   // 0 removes the dish. The service enforces the upper limit and every other rule.
   quantity: z.number().int().min(0).max(MAX_LINE_QUANTITY),
+  // true empties the cart first: the person pressed "Start a new order" on a dish of another
+  // restaurant. The service still checks the dish before anything is emptied.
+  replace_cart: z.boolean().optional(),
 });
 
 export function commerceRoutes(db: Db, settings: OrderSettings): Router {
@@ -33,14 +36,15 @@ export function commerceRoutes(db: Db, settings: OrderSettings): Router {
     send(res, await viewCart(db, currentUser(res)));
   });
 
-  // The + / − / remove buttons of the order ticket: set one line to an exact quantity.
+  // The + / − / remove buttons of the order ticket: set one line to an exact quantity. The
+  // same route starts a new order from another restaurant when the person asks for that.
   router.post('/cart/items', signedIn, json, async (req, res) => {
     const item = parse(cartItemSchema, req.body);
     const change = {
       dishId: item.dish_id,
       quantity: item.quantity,
       mode: 'set' as const,
-      replaceCart: false,
+      replaceCart: item.replace_cart ?? false,
     };
     send(res, await addToCart(db, currentUser(res), change, NO_CONSTRAINT_REQUEST));
   });

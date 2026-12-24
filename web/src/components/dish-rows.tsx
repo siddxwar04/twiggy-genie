@@ -78,6 +78,9 @@ function DishItem({
   const quantity = quantityOf(order.state, dish.id);
   const busy = order.state.busyLines[dish.id] !== undefined;
   const failure = order.state.lineErrors[dish.id];
+  // An order is from one restaurant. This refusal is not a fault of the dish, so the row offers the way forward.
+  const otherRestaurant = order.state.lineErrorCodes[dish.id] === 'CART_RESTAURANT_MISMATCH';
+  const orderFrom = order.state.cart?.restaurant?.name;
   const allergens = allergenLine(dish.listed_allergens, avoided);
   // The server's verdict. A dish it marks as not orderable gets its reasons, not a button.
   const blocked = dish.orderable === false ? (dish.blocked_reasons ?? []) : [];
@@ -173,7 +176,24 @@ function DishItem({
         )}
       </div>
 
-      {failure && (
+      {failure && otherRestaurant && (
+        <div className="mt-3 flex flex-col gap-3 rounded-lg border border-line bg-paper p-3 text-meta sm:flex-row sm:items-center sm:justify-between">
+          <p className="min-w-0 text-ink-2 sm:flex-1">
+            Your order has dishes from {orderFrom ?? 'another restaurant'}. One order comes from one
+            restaurant.
+          </p>
+          <button
+            type="button"
+            className="btn btn-secondary btn-small"
+            aria-disabled={busy}
+            aria-label={`Start a new order with ${dish.name}. This empties your current order.`}
+            onClick={() => !busy && void order.setQuantity({ id: dish.id, name: dish.name }, 1, true)}
+          >
+            Start a new order with this
+          </button>
+        </div>
+      )}
+      {failure && !otherRestaurant && (
         <p className="mt-2 flex items-start gap-1 text-meta text-danger">
           <Ban size={16} className="mt-px shrink-0" aria-hidden="true" />
           <span>Not changed. {failure}</span>

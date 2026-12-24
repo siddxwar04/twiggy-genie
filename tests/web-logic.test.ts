@@ -252,6 +252,20 @@ describe('what the order ticket shows', () => {
     expect(state.lineErrors.D9001).toBe('Too many.');
   });
 
+  it('keeps the code of a refusal with its reason, and drops both when the line is tried again', () => {
+    let state = orderReducer(INITIAL_ORDER_STATE, { type: 'cart', cart: cart(1, [line]) });
+    state = orderReducer(state, {
+      type: 'line-failed',
+      dishId: 'D9020',
+      message: 'The cart holds dishes from another restaurant.',
+      code: 'CART_RESTAURANT_MISMATCH',
+    });
+    expect(state.lineErrorCodes.D9020).toBe('CART_RESTAURANT_MISMATCH');
+    state = orderReducer(state, { type: 'line-busy', dishId: 'D9020', quantity: 1 });
+    expect(state.lineErrors.D9020).toBeUndefined();
+    expect(state.lineErrorCodes.D9020).toBeUndefined();
+  });
+
   it('words the rules in force as the profile plus what was added for this order', () => {
     const profile: Profile = {
       email: 'person@example.com',

@@ -11,6 +11,8 @@ export interface OrderState {
   busyLines: Record<string, number>;
   /** The server's reason when a change to a line was refused. */
   lineErrors: Record<string, string>;
+  /** The server's code for each of those refusals: some can be offered a way forward. */
+  lineErrorCodes: Record<string, string>;
   /** A line that was just removed, kept for a moment so it can be put back. */
   removed: { dishId: string; name: string; quantity: number } | null;
   review: Review | null;
@@ -29,6 +31,7 @@ export const INITIAL_ORDER_STATE: OrderState = {
   loadError: null,
   busyLines: {},
   lineErrors: {},
+  lineErrorCodes: {},
   removed: null,
   review: null,
   reviewStep: 1,
@@ -42,7 +45,7 @@ export type OrderAction =
   | { type: 'cart'; cart: Cart }
   | { type: 'load-failed'; message: string }
   | { type: 'line-busy'; dishId: string; quantity: number }
-  | { type: 'line-failed'; dishId: string; message: string }
+  | { type: 'line-failed'; dishId: string; message: string; code?: string }
   | { type: 'line-removed'; removed: OrderState['removed'] }
   | { type: 'review-started' }
   | { type: 'review-ready'; review: Review }
@@ -79,6 +82,7 @@ export function orderReducer(state: OrderState, action: OrderAction): OrderState
         loadError: null,
         busyLines: {},
         lineErrors: {},
+        lineErrorCodes: {},
         review: outdated ? null : state.review,
         reviewStep: outdated ? 1 : state.reviewStep,
         reviewNotice: outdated ? 'changed' : state.reviewNotice,
@@ -93,6 +97,7 @@ export function orderReducer(state: OrderState, action: OrderAction): OrderState
         ...state,
         busyLines: { ...state.busyLines, [action.dishId]: action.quantity },
         lineErrors: without(state.lineErrors, action.dishId),
+        lineErrorCodes: without(state.lineErrorCodes, action.dishId),
       };
     case 'line-failed':
       // The quantity goes back to what the server last said.
@@ -100,6 +105,9 @@ export function orderReducer(state: OrderState, action: OrderAction): OrderState
         ...state,
         busyLines: without(state.busyLines, action.dishId),
         lineErrors: { ...state.lineErrors, [action.dishId]: action.message },
+        lineErrorCodes: action.code
+          ? { ...state.lineErrorCodes, [action.dishId]: action.code }
+          : without(state.lineErrorCodes, action.dishId),
       };
     case 'line-removed':
       return { ...state, removed: action.removed };

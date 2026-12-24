@@ -133,17 +133,28 @@ export function useOrder(announce: (text: string) => void, alert: (text: string)
     return () => clearTimeout(timer);
   }, [removedDish]);
 
-  /** Sets one line to an exact quantity (0 removes it). The number changes at once; the total waits for the server. */
+  /**
+   * Sets one line to an exact quantity (0 removes it). The number changes at once; the total
+   * waits for the server. With `startAgain` the order is emptied first: the person chose to
+   * switch to this dish's restaurant.
+   */
   const setQuantity = useCallback(
-    async (dish: { id: string; name: string }, quantity: number) => {
+    async (dish: { id: string; name: string }, quantity: number, startAgain = false) => {
       const now = latest.current;
       if (now.busyLines[dish.id] !== undefined) return;
       const before = quantityOf(now, dish.id);
       dispatch({ type: 'line-busy', dishId: dish.id, quantity });
       try {
-        const cart = await api<Cart>('POST', '/cart/items', { dish_id: dish.id, quantity });
+        const cart = await api<Cart>('POST', '/cart/items', {
+          dish_id: dish.id,
+          quantity,
+          ...(startAgain ? { replace_cart: true } : {}),
+        });
         dispatch({ type: 'cart', cart });
-        if (quantity === 0) {
+        if (startAgain) {
+          dispatch({ type: 'line-removed', removed: null });
+          announce(`Started a new order with ${dish.name}. ${cartSummary(cart)}`);
+        } else if (quantity === 0) {
           dispatch({ type: 'line-removed', removed: { dishId: dish.id, name: dish.name, quantity: before } });
           announce(`Removed ${dish.name}. ${cartSummary(cart)}`);
         } else {
@@ -151,7 +162,12 @@ export function useOrder(announce: (text: string) => void, alert: (text: string)
           announce(`${dish.name}: ${quantity} in your order. ${cartSummary(cart)}`);
         }
       } catch (error) {
-        dispatch({ type: 'line-failed', dishId: dish.id, message: reasonOf(error) });
+        dispatch({
+          type: 'line-failed',
+          dishId: dish.id,
+          message: reasonOf(error),
+          code: error instanceof ApiError ? error.code : undefined,
+        });
         alert(`${dish.name} was not changed. ${reasonOf(error)}`);
         // Without an answer the change may still have happened; show what the server has.
         if (outcomeUnknown(error)) void refreshCart();

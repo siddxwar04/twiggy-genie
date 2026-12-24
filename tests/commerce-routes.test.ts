@@ -72,6 +72,45 @@ describe('GET /api/cart and POST /api/cart/items', () => {
     );
   });
 
+  it('a dish of another restaurant is refused; with replace_cart the order starts again from it', async () => {
+    const user = await client();
+    await user.rest('POST', '/cart/items', { dish_id: 'D9001', quantity: 2 });
+    const other = 'D9007';
+    const refused = await user.rest('POST', '/cart/items', { dish_id: other, quantity: 1 });
+    expect(refused.status).toBe(409);
+    expect(refused.body.error.code).toBe('CART_RESTAURANT_MISMATCH');
+    expect((await user.rest('GET', '/cart')).body.items).toHaveLength(1);
+
+    const switched = await user.rest('POST', '/cart/items', {
+      dish_id: other,
+      quantity: 1,
+      replace_cart: true,
+    });
+    expect(switched.status).toBe(200);
+    expect(switched.body.items.map((item: { dish_id: string }) => item.dish_id)).toEqual([other]);
+    expect(switched.body.restaurant.id).not.toBe('R901');
+  });
+
+  it('invariants 2 and 5: replace_cart does not empty the order for a dish the rules refuse', async () => {
+    const veg = await client({ ...NONVEG, diet: 'veg' });
+    await veg.rest('POST', '/cart/items', { dish_id: 'D9001', quantity: 1 });
+    const refused = await veg.rest('POST', '/cart/items', {
+      dish_id: 'D9004',
+      quantity: 1,
+      replace_cart: true,
+    });
+    expect(refused.body.error.code).toBe('DIET_VIOLATION');
+    const closed = await veg.rest('POST', '/cart/items', {
+      dish_id: 'D9010',
+      quantity: 1,
+      replace_cart: true,
+    });
+    expect(closed.body.error.code).toBe('RESTAURANT_CLOSED');
+    expect(
+      (await veg.rest('GET', '/cart')).body.items.map((item: { dish_id: string }) => item.dish_id),
+    ).toEqual(['D9001']);
+  });
+
   it('invariants 2 and 5: applies the same rules as the tool', async () => {
     const veg = await client({ ...NONVEG, diet: 'veg' });
     const diet = await veg.rest('POST', '/cart/items', { dish_id: 'D9004', quantity: 1 });
