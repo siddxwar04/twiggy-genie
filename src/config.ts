@@ -18,6 +18,8 @@ const envSchema = z.object({
   // Another server that speaks the same Chat Completions protocol may be named here.
   OPENAI_BASE_URL: z.preprocess(emptyToUndefined, z.url().default('https://api.openai.com/v1')),
   LLM_MODEL: z.preprocess(emptyToUndefined, z.string().default('gpt-6-luna')),
+  // Speech to text for the microphone button; uses the same key and address.
+  TRANSCRIBE_MODEL: z.preprocess(emptyToUndefined, z.string().default('gpt-4o-mini-transcribe')),
   // Tokens all users together may use in one UTC day.
   LLM_DAILY_TOKEN_CAP: z.preprocess(
     emptyToUndefined,
@@ -40,6 +42,7 @@ export interface Config {
   openAiApiKey: string | undefined;
   openAiBaseUrl: string;
   llmModel: string;
+  transcribeModel: string;
   llmDailyTokenCap: number;
 }
 
@@ -62,6 +65,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     openAiApiKey: parsed.OPENAI_API_KEY,
     openAiBaseUrl: parsed.OPENAI_BASE_URL,
     llmModel: parsed.LLM_MODEL,
+    transcribeModel: parsed.TRANSCRIBE_MODEL,
     llmDailyTokenCap: parsed.LLM_DAILY_TOKEN_CAP,
   };
 }

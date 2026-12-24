@@ -22,6 +22,7 @@ export const ERROR_CODES = [
   'SECOND_CONFIRMATION_REQUIRED',
   'INVALID_STATE',
   'RATE_LIMITED',
+  'SERVICE_UNAVAILABLE',
   'INTERNAL_ERROR',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
@@ -94,6 +95,7 @@ const HTTP_STATUS: Partial<Record<ErrorCode, number>> = {
   NOT_FOUND: 404,
   RATE_LIMITED: 429,
   INTERNAL_ERROR: 500,
+  SERVICE_UNAVAILABLE: 503,
 };
 
 /** REST status for an error code; business refusals are 409 (the request was understood). */

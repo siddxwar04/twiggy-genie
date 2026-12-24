@@ -75,8 +75,8 @@ function errorOf(body: Record<string, unknown>) {
   return { code: text(error.code), message: text(error.message), nextStep: text(error.next_step) };
 }
 
-/** The chat spends model tokens, so it is for signed-in web accounts, not evaluation tokens. */
-const webAccountOnly: RequestHandler = (_req, res, next) => {
+/** The chat and the microphone spend model usage, so they are for signed-in web accounts, not evaluation tokens. */
+export const webAccountOnly: RequestHandler = (_req, res, next) => {
   if (currentUser(res).tokenKind !== 'web') {
     throw new AppError('UNAUTHENTICATED', 'The chat is for signed-in web accounts.', {
       nextStep: 'Register or log in in the web app. Evaluation tokens use the MCP tools at /mcp directly.',

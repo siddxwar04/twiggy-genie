@@ -5,6 +5,7 @@ import { toNodeHandler } from '@modelcontextprotocol/node';
 import express, { type ErrorRequestHandler, type Express, type RequestHandler } from 'express';
 
 import type { ChatModel } from '../agent/model.ts';
+import type { Transcriber } from '../agent/transcriber.ts';
 import { createEvalUser } from '../auth/eval-user.ts';
 import type { Database } from '../db/client.ts';
 import { AppError, httpStatusFor, toAppError, toErrorBody } from '../errors.ts';
@@ -12,9 +13,10 @@ import { type Logger, requestContext } from '../logger.ts';
 import type { Tool } from '../mcp/define-tool.ts';
 import { createMcpEntry } from '../mcp/entry.ts';
 import { accountRoutes } from './account-routes.ts';
-import { chatRoutes } from './chat-routes.ts';
+import { chatRoutes, webAccountOnly } from './chat-routes.ts';
 import { commerceRoutes } from './commerce-routes.ts';
 import { parseLooseBody } from './loose-body.ts';
+import { voiceRoutes } from './voice-routes.ts';
 
 export interface AppDeps {
   database: Database;
@@ -29,6 +31,8 @@ export interface AppDeps {
   model?: ChatModel | null;
   /** Tokens all users together may use in one UTC day. */
   dailyTokenCap?: number;
+  /** Speech to text for the microphone button. Without one, voice input is off. */
+  transcriber?: Transcriber | null;
   /** The folder holding the built web app (index.html and assets). Without it only the API is served. */
   webDir?: string;
 }
@@ -132,6 +136,16 @@ export function createApp(deps: AppDeps): { app: Express; close(): Promise<void>
       logger,
       model: deps.model ?? null,
       dailyTokenCap: deps.dailyTokenCap ?? 3_000_000,
+    }),
+  );
+  app.use(
+    '/api',
+    voiceRoutes({
+      db: database.db,
+      logger,
+      now: settings.now,
+      transcriber: deps.transcriber ?? null,
+      webAccountOnly,
     }),
   );
 

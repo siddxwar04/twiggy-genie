@@ -6,6 +6,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import pg from 'pg';
 
 import type { ChatModel } from '../../src/agent/model.ts';
+import type { Transcriber } from '../../src/agent/transcriber.ts';
 import { type Database, openDatabase } from '../../src/db/client.ts';
 import { createApp } from '../../src/http/app.ts';
 import { createLogger } from '../../src/logger.ts';
@@ -81,6 +82,7 @@ export async function startTestApp(
     now?: () => Date;
     lifecycleSpeed?: number;
     model?: ChatModel | null;
+    transcriber?: Transcriber | null;
     dailyTokenCap?: number;
     webDir?: string;
   } = {},
@@ -100,6 +102,7 @@ export async function startTestApp(
     now: options.now,
     lifecycleSpeed: options.lifecycleSpeed,
     model: options.model,
+    transcriber: options.transcriber,
     dailyTokenCap: options.dailyTokenCap,
     webDir: options.webDir,
   });

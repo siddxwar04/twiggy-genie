@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 
 import { createOpenAiModel } from './agent/openai-model.ts';
+import { createOpenAiTranscriber } from './agent/transcriber.ts';
 import { loadConfig } from './config.ts';
 import { openDatabase } from './db/client.ts';
 import { createApp } from './http/app.ts';
@@ -21,6 +22,13 @@ await database.migrate();
 const model = config.openAiApiKey
   ? createOpenAiModel({ apiKey: config.openAiApiKey, model: config.llmModel, baseUrl: config.openAiBaseUrl })
   : null;
+const transcriber = config.openAiApiKey
+  ? createOpenAiTranscriber({
+      apiKey: config.openAiApiKey,
+      model: config.transcribeModel,
+      baseUrl: config.openAiBaseUrl,
+    })
+  : null;
 // The web app is built by `npm run build`. Without a build the API and /mcp still work.
 const builtWebApp = path.resolve(import.meta.dirname, '../web/dist');
 const webDir = existsSync(path.join(builtWebApp, 'index.html')) ? builtWebApp : undefined;
@@ -29,6 +37,7 @@ const { app, close } = createApp({
   logger,
   lifecycleSpeed: config.lifecycleSpeed,
   model,
+  transcriber,
   dailyTokenCap: config.llmDailyTokenCap,
   webDir,
 });
@@ -44,6 +53,7 @@ const listener = app.listen(config.port, config.host, (error?: Error) => {
       port: config.port,
       database: database.driver,
       assistant: model?.name ?? 'off',
+      voice: transcriber?.name ?? 'off',
       webApp: webDir ? 'built' : 'not built',
     },
     'server listening',
