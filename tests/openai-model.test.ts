@@ -140,7 +140,7 @@ describe('the OpenAI client', () => {
     'status %i becomes a ModelError (retryable: %s) that carries no provider text',
     async (status, retryable) => {
       const { send } = fakeFetch(status, { error: { message: `Incorrect API key provided: ${KEY}` } });
-      const attempt = createOpenAiModel({ apiKey: KEY, model: 'm', fetch: send }).complete({
+      const attempt = createOpenAiModel({ apiKey: KEY, model: 'm', fetch: send, retryWaitMs: 5 }).complete({
         messages: [{ role: 'user', text: 'x' }],
         tools: [],
       });
@@ -157,13 +157,75 @@ describe('the OpenAI client', () => {
     const send = (async () => {
       throw new Error(`connect failed for Bearer ${KEY}`);
     }) as unknown as typeof fetch;
-    const error = (await createOpenAiModel({ apiKey: KEY, model: 'm', fetch: send })
+    const error = (await createOpenAiModel({ apiKey: KEY, model: 'm', fetch: send, retryWaitMs: 5 })
       .complete({ messages: [{ role: 'user', text: 'x' }], tools: [] })
       .catch((caught: unknown) => caught)) as ModelError;
     expect(error).toBeInstanceOf(ModelError);
     expect(error.retryable).toBe(true);
     expect(error.message).not.toContain(KEY);
     expect(error.cause).toBeUndefined();
+  });
+
+  describe('one more try after a short wait', () => {
+    const GOOD = {
+      choices: [{ message: { content: 'ok' } }],
+      usage: { prompt_tokens: 1, completion_tokens: 1 },
+    };
+    /** Answers with each given response in turn; `'down'` is a connection that fails. */
+    function fetchInTurn(answers: ({ status: number; retryAfter?: string } | 'down')[]) {
+      let calls = 0;
+      const send = (async () => {
+        const answer = answers[Math.min(calls, answers.length - 1)];
+        calls += 1;
+        if (answer === 'down' || answer === undefined) throw new TypeError('fetch failed');
+        return new Response(JSON.stringify(answer.status === 200 ? GOOD : { error: {} }), {
+          status: answer.status,
+          headers: answer.retryAfter ? { 'retry-after': answer.retryAfter } : {},
+        });
+      }) as typeof fetch;
+      return { send, count: () => calls };
+    }
+    const ask = (send: typeof fetch, signal?: AbortSignal) =>
+      createOpenAiModel({ apiKey: KEY, model: 'm', fetch: send, retryWaitMs: 5 }).complete({
+        messages: [{ role: 'user', text: 'hi' }],
+        tools: [],
+        signal,
+      });
+
+    it.each([
+      ['a 429', { status: 429 }],
+      ['a 503', { status: 503 }],
+      ['a failed connection', 'down' as const],
+      ['a 429 that asks for one second', { status: 429, retryAfter: '1' }],
+    ])('%s followed by a good answer is not a failure', async (_name, first) => {
+      const { send, count } = fetchInTurn([first, { status: 200 }]);
+      expect((await ask(send)).text).toBe('ok');
+      expect(count()).toBe(2);
+    });
+
+    it('tries twice and no more', async () => {
+      const { send, count } = fetchInTurn([{ status: 503 }]);
+      await expect(ask(send)).rejects.toMatchObject({ status: 503, retryable: true });
+      expect(count()).toBe(2);
+    });
+
+    it('does not wait for a provider that asks for a long wait, such as a used-up daily quota', async () => {
+      const { send, count } = fetchInTurn([{ status: 429, retryAfter: '862' }, { status: 200 }]);
+      await expect(ask(send)).rejects.toMatchObject({ status: 429 });
+      expect(count()).toBe(1);
+    });
+
+    it('does not try again after a refusal that would be the same again', async () => {
+      const { send, count } = fetchInTurn([{ status: 401 }, { status: 200 }]);
+      await expect(ask(send)).rejects.toMatchObject({ status: 401, retryable: false });
+      expect(count()).toBe(1);
+    });
+
+    it('does not try again once the turn has been stopped', async () => {
+      const { send, count } = fetchInTurn([{ status: 503 }, { status: 200 }]);
+      await expect(ask(send, AbortSignal.abort())).rejects.toBeInstanceOf(ModelError);
+      expect(count()).toBe(1);
+    });
   });
 
   it('an answer with no message is an error, not an empty reply', async () => {

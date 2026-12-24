@@ -22,6 +22,37 @@ export interface OpenAiModelOptions {
   baseUrl?: string;
   /** Replaced in tests, so no test ever reaches the network. */
   fetch?: typeof fetch;
+  /** How long to wait before the one second try. Shortened in tests. */
+  retryWaitMs?: number;
+}
+
+// A busy moment at the provider (a refused connection, a 429 or a 5xx) often passes within a
+// second, so a request is tried once more after a short wait. Asking the model again repeats
+// no tool call: tools run only after an answer has arrived. A provider that asks for a longer
+// wait (an exhausted daily quota, for example) is not waited for; the failure is reported.
+const RETRY_WAIT_MS = 800;
+const LONGEST_WAIT_HONOURED_MS = 3000;
+
+/** The wait the provider asked for in `retry-after` (seconds), or null when it gave none we can read. */
+function askedWaitMs(response: Response): number | null {
+  const seconds = Number(response.headers.get('retry-after'));
+  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : null;
+}
+
+/** Waits, unless the turn is stopped first. True when the wait was completed. */
+function pause(ms: number, signal: AbortSignal | undefined): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const stop = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', stop);
+      resolve(true);
+    }, ms);
+    signal?.addEventListener('abort', stop, { once: true });
+  });
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -108,28 +139,40 @@ export function createOpenAiModel(options: OpenAiModelOptions): ChatModel {
         max_completion_tokens: MAX_OUTPUT_TOKENS,
       };
 
-      let response: Response;
-      try {
-        response = await send(endpoint, {
+      const ask = () =>
+        send(endpoint, {
           method: 'POST',
           headers: { 'content-type': 'application/json', authorization: `Bearer ${options.apiKey}` },
           body: JSON.stringify(body),
           signal: request.signal,
         });
-      } catch {
-        // The cause is not attached: a network error can carry the request, and the request carries the key.
-        throw new ModelError('The model provider could not be reached.', { retryable: true });
-      }
+      const shortWait = options.retryWaitMs ?? RETRY_WAIT_MS;
 
-      if (!response.ok) {
+      let response: Response | null = null;
+      for (const lastTry of [false, true]) {
+        try {
+          response = await ask();
+        } catch {
+          if (!lastTry && (await pause(shortWait, request.signal))) continue;
+          // The cause is not attached: a network error can carry the request, and the request carries the key.
+          throw new ModelError('The model provider could not be reached.', { retryable: true });
+        }
+        if (response.ok) break;
+
         // The provider's error text is not read: it can repeat parts of the request.
         await response.body?.cancel().catch(() => undefined);
         // 429 is a rate limit or an exhausted quota; 5xx is the provider's own trouble.
+        const passing = response.status === 429 || response.status >= 500;
+        const wait = askedWaitMs(response) ?? shortWait;
+        if (!lastTry && passing && wait <= LONGEST_WAIT_HONOURED_MS && (await pause(wait, request.signal))) {
+          continue;
+        }
         throw new ModelError(`The model provider answered with status ${response.status}.`, {
           status: response.status,
-          retryable: response.status === 429 || response.status >= 500,
+          retryable: passing,
         });
       }
+      if (!response) throw new ModelError('The model provider could not be reached.', { retryable: true });
 
       const data: unknown = await response.json().catch(() => null);
       const choice = isRecord(data) && Array.isArray(data.choices) ? data.choices[0] : null;
