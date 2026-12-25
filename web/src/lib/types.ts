@@ -135,6 +135,8 @@ export interface ResultBlock {
   restaurants: RestaurantResult[];
   menu: Menu | null;
   totalCount: number | null;
+  /** Set when the rows are the server's alternatives to a search that matched nothing: what they are. */
+  note: string | null;
 }
 
 export type ChatMessage =

@@ -1,7 +1,8 @@
 import { useCallback, useRef, useState } from 'react';
 
 import { ApiError, streamChat } from '../lib/api.ts';
-import type { ChatEvent, ChatMessage, Menu, RestaurantResult, ResultBlock, Review } from '../lib/types.ts';
+import { withResults } from '../lib/results.ts';
+import type { ChatEvent, ChatMessage, Review } from '../lib/types.ts';
 import type { OrderApi } from './use-order.ts';
 
 // The conversation. One message goes out; the answer comes back as a stream of events and
@@ -15,18 +16,6 @@ const TURN_CHARS = 2000;
 
 let nextId = 0;
 const newId = () => `m${++nextId}`;
-
-function resultBlock(tool: string, data: Record<string, unknown>): ResultBlock {
-  const restaurants = Array.isArray(data.restaurants) ? (data.restaurants as RestaurantResult[]) : [];
-  const menu =
-    tool === 'get_menu' && data.restaurant && Array.isArray(data.dishes) ? (data as unknown as Menu) : null;
-  return {
-    tool,
-    restaurants,
-    menu,
-    totalCount: typeof data.total_count === 'number' ? data.total_count : null,
-  };
-}
 
 export function useChat(order: OrderApi, announce: (text: string) => void) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -126,7 +115,7 @@ export function useChat(order: OrderApi, announce: (text: string) => void) {
           case 'results':
             patchReply((reply) => ({
               ...reply,
-              results: [...reply.results, resultBlock(event.tool, event.data)],
+              results: withResults(reply.results, event.tool, event.data),
             }));
             break;
           case 'text':

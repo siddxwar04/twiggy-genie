@@ -19,6 +19,7 @@ import {
   stepText,
 } from '../web/src/lib/format.ts';
 import { guestCredentials } from '../web/src/lib/guest.ts';
+import { alternativeLabel, withResults } from '../web/src/lib/results.ts';
 import { takeEvents } from '../web/src/lib/sse.ts';
 import type { Cart, Order, Profile, Review } from '../web/src/lib/types.ts';
 import {
@@ -302,6 +303,63 @@ describe('what the order ticket shows', () => {
     expect(isActive({ ...placed, status: 'OUT_FOR_DELIVERY' })).toBe(true);
     expect(isActive({ ...placed, status: 'DELIVERED' })).toBe(false);
     expect(isActive({ ...placed, status: 'CANCELLED' })).toBe(false);
+  });
+});
+
+describe('turning search results into rows', () => {
+  const place = (id: string) => ({ id, name: `Place ${id}`, matching_dishes: [{ id: `D-${id}` }] });
+
+  it('a search that matched is one block of rows, with no note', () => {
+    const blocks = withResults([], 'search_restaurants', { restaurants: [place('R1')], total_count: 1 });
+    expect(blocks).toMatchObject([{ tool: 'search_restaurants', note: null, totalCount: 1 }]);
+    expect(blocks[0]?.restaurants).toHaveLength(1);
+  });
+
+  it('a search that matched nothing shows the first two groups of alternatives, each under its label', () => {
+    const blocks = withResults([], 'search_restaurants', {
+      restaurants: [],
+      total_count: 0,
+      alternatives: [
+        { relaxed: 'query_words', note: 'server note', restaurants: [place('R1')] },
+        { relaxed: 'cheapest', note: 'server note', restaurants: [place('R2')] },
+        { relaxed: 'cuisine', note: 'server note', restaurants: [place('R3')] },
+        'not a group',
+      ],
+    });
+    expect(blocks.map((block) => block.note)).toEqual([
+      null,
+      'No exact match. These fit some of your words:',
+      'No exact match. The lowest-priced dishes that fit your profile:',
+    ]);
+    expect(blocks[1]?.restaurants).toMatchObject([{ id: 'R1' }]);
+  });
+
+  it('alternatives are not drawn when the search itself matched, and an empty group is left out', () => {
+    const matched = withResults([], 'search_restaurants', {
+      restaurants: [place('R1')],
+      alternatives: [{ relaxed: 'cheapest', note: 'n', restaurants: [place('R2')] }],
+    });
+    expect(matched).toHaveLength(1);
+    const empty = withResults([], 'search_restaurants', {
+      restaurants: [],
+      alternatives: [{ relaxed: 'cheapest', note: 'n', restaurants: [] }],
+    });
+    expect(empty).toHaveLength(1);
+  });
+
+  it('a later search takes the alternatives of an earlier one off the reply', () => {
+    const first = withResults([], 'search_restaurants', {
+      restaurants: [],
+      alternatives: [{ relaxed: 'cheapest', note: 'n', restaurants: [place('R2')] }],
+    });
+    const second = withResults(first, 'search_restaurants', { restaurants: [place('R5')] });
+    expect(second.map((block) => block.note)).toEqual([null, null]);
+    expect(second.at(-1)?.restaurants).toMatchObject([{ id: 'R5' }]);
+  });
+
+  it('a kind of alternative this app does not know is shown with the note the server gave', () => {
+    expect(alternativeLabel('something_new', 'What the server said.')).toBe('What the server said.');
+    expect(alternativeLabel('filters', 'x')).toBe('No exact match. Without the limits of this search:');
   });
 });
 

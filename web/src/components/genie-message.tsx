@@ -75,6 +75,8 @@ function Activity({ steps, working }: { steps: Step[]; working: boolean }) {
 }
 
 const MAX_ROWS = 8;
+/** A group of alternatives is a suggestion, not an answer: fewer rows. */
+const MAX_ALTERNATIVE_ROWS = 4;
 
 function Results({
   block,
@@ -124,10 +126,11 @@ function Results({
   if (rows.length === 0 && bare.length === 0) return null;
 
   return (
-    <section aria-label="Search results" className="flex flex-col gap-2">
+    <section aria-label={block.note ? 'Alternatives' : 'Search results'} className="flex flex-col gap-2">
+      {block.note && <p className="text-ui text-ink-2">{block.note}</p>}
       {rows.length > 0 && (
         <DishList
-          rows={rows.slice(0, MAX_ROWS)}
+          rows={rows.slice(0, block.note ? MAX_ALTERNATIVE_ROWS : MAX_ROWS)}
           order={order}
           diet={diet}
           avoided={avoided}
@@ -165,7 +168,8 @@ function Results({
   );
 }
 
-const QUIET_CODES = new Set(['INTERRUPTED']);
+// Shown as a caution, not as something that was blocked: nothing the person did was refused.
+const QUIET_CODES = new Set(['INTERRUPTED', 'MODEL_UNAVAILABLE']);
 
 export function GenieReply({
   message,
@@ -222,7 +226,9 @@ export function GenieReply({
                 ? 'Too many messages in a short time.'
                 : message.error.code === 'INTERRUPTED'
                   ? 'Reply interrupted.'
-                  : 'Genie could not finish that.'
+                  : message.error.code === 'MODEL_UNAVAILABLE'
+                    ? 'Genie is not available just now.'
+                    : 'Genie could not finish that.'
           }
         >
           <p>
