@@ -61,13 +61,21 @@ export function useChat(order: OrderApi, announce: (text: string) => void) {
     ]);
   }, [order.state.order]);
 
+  // The review that Genie's last reply put in front of the person, if it did.
+  const reviewOffered = useRef<string | null>(null);
+
   const send = useCallback(
     /** `mayConfirm` is false when a message is sent again and the review it was typed for is gone. */
     async (text: string, mayConfirm = true) => {
       const message = text.trim();
       if (message === '' || stopper.current) return;
-      // A typed "yes" counts only for the review that is on the screen right now.
-      const review = mayConfirm ? order.state.review : null;
+      // A typed "yes" counts as the press only for the review that is on the screen right now
+      // AND that Genie's last reply was about. After a reply about something else ("that dish
+      // is from another restaurant…"), "yes" is an answer to that reply and goes to Genie.
+      const offered = reviewOffered.current;
+      reviewOffered.current = null;
+      const onScreen = order.state.review;
+      const review = mayConfirm && onScreen?.confirmation_id === offered ? onScreen : null;
 
       const history = shown.current
         // Only what the person and Genie said: an order update is the page's own note.
@@ -171,6 +179,7 @@ export function useChat(order: OrderApi, announce: (text: string) => void) {
             patchReply((reply) => ({ ...reply, text: spoken }));
             break;
           case 'confirmation_required':
+            reviewOffered.current = event.confirmation.confirmation_id;
             if (event.step === 1) {
               order.fromChat.review(event.confirmation as Review);
               patchReply((reply) => ({ ...reply, reviewId: event.confirmation.confirmation_id }));
