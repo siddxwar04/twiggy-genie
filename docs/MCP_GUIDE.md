@@ -1,8 +1,8 @@
 # Connecting to the MCP server
 
-Everything on this page, except the parts named in the next paragraph, was run against the live server on 24 December 2026, with the clients and versions named in each section.
+The client walk-throughs on this page were run against the live server on 24 December 2026, with the clients and versions named in each section.
 
-**Not on the live link yet (25 December 2026).** The live link runs an earlier commit than this page describes. The typed result schemas, `GET /api/restaurants`, the delivery point (`lat`/`lng` on the token request, `location` on the profile), the order event stream, `/api/preferences`, `listed_allergens` on cart lines and the `REPLACE_CART_NOT_APPLIED` warning (on the live link `replace_cart` still empties the cart whenever it is sent) are in this repository and are checked by the automated tests named in their sections and on a local server; the live link does not serve them yet. Until it does, try them locally (`npm run dev`, then `http://127.0.0.1:3000` in place of the live address).
+**Added on 25 December 2026 and live since that day (commit `b140260`):** the typed result schemas, `GET /api/restaurants`, the delivery point (`lat`/`lng` on the token request, `location` on the profile), the order event stream, `/api/preferences`, `listed_allergens` on cart lines and the `REPLACE_CART_NOT_APPLIED` warning. They were checked on the live server that day with plain HTTP requests from a script, not again with each client named below; the automated tests named in their sections cover them.
 
 - **Server:** `https://twiggy-genie-5m8v.onrender.com`
 - **MCP endpoint:** `POST https://twiggy-genie-5m8v.onrender.com/mcp` (Streamable HTTP, stateless, JSON responses)

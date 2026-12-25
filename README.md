@@ -2,7 +2,7 @@
 
 A food-ordering backend with a remote MCP server, and a chat web app whose assistant uses the same tools, built so that diet, allergen and budget rules are enforced by code rather than by a prompt.
 
-> **Status (25 December 2026): in development.** The API, the MCP server, the web app and the chat assistant are live at the link below, on commit `092bd29`; the assistant there is held back by a low daily request limit on the model provider's side. The changes of 25 December are in this repository and were checked on a local server; they are not on the live link yet (see "What has and has not been checked"). This README describes what is in the repository.
+> **Status (25 December 2026): in development.** The API, the MCP server, the web app and the chat assistant are live at the link below, on commit `b140260`, which is what this README describes. The assistant is held back by a low daily request limit on the model provider's side. "What has and has not been checked" says what was tried on the live link and what only on a local server.
 
 ## What exists today
 
@@ -26,22 +26,32 @@ A food-ordering backend with a remote MCP server, and a chat web app whose assis
 
 What has and has not been checked (25 December 2026):
 
-- **The live link runs commit `092bd29`.** The following are in this repository and are not deployed yet: the typed result schemas and `GET /api/restaurants`; `replace_cart` keeping the cart at its own restaurant; taking back one order rule at a time; the sign-in and registration limits; the delivery point; the order event stream; the reply streamed as it is written and the `replace_cart` and wording rules of the assistant; the preference memory; the fixes from two reviews of these changes; and `listed_allergens` on cart lines. They were checked on a local server, as listed next, not on the live link.
-- **Checked locally on 25 December**, with the real model provider and a headless browser:
+- **The live link runs commit `b140260`** since 25 December 2026, about 16:00 IST. The two database migrations of that day ran on the live database at start-up. CI ran the test suite against PostgreSQL for this commit and passed.
+- **Checked on the live link on 25 December (commit `b140260`)**, from outside, by script and in a headless browser:
+  - `npm run smoke` against the live address: all 17 checks passed, among them a whole order over MCP, a dish refused for the diet, and `place_order` refused without a confirmation and refused a second time with a used one;
+  - `tools/list` gave eight tools with eight different result schemas;
+  - `replace_cart` sent for a dish of the cart's own restaurant kept the dish already there, and cart lines carried `listed_allergens`;
+  - an evaluation token was refused (`401`) on the routes that take back a stated rule;
+  - `GET /api/restaurants` answered with restaurants and without a token answered `401`;
+  - a delivery point was saved on a web account and the estimate of the same order changed from 31 to 15 minutes;
+  - `GET` and `PUT /api/preferences` answered;
+  - the order stream sent the first status 0.13 to 0.15 seconds after the request, sent `CANCELLED` at the next fifteen-second look after a cancel made by another request, and was then ended by the server. This happened in four of five attempts; the first attempt ended in a connection reset instead, the case in which the web app opens the stream again;
+  - another account's request for an order's stream answered `404`, and a request without a token `401`;
+  - sign-in answered `401` five times for a wrong password and then `429`, also for the right password;
+  - a chat reply of 218 characters arrived in four pieces;
+  - in the browser: "order my usual" added the remembered dish and showed a review, a typed "yes" placed that one order (orders 2 to 3), the page opened that order's event stream, the page did not scroll sideways at 390 px, and no page error was reported.
+- **The limits per address are not exact on the live link.** The request log there shows three forwarding addresses in front of the application, and the application is set to trust one (`TRUST_PROXY_HOPS`, default 1). Until that setting is changed on the host, the address used for the limits is a proxy's, so visitors who arrive through the same proxy are counted together. The limit per email and the token and MCP routes, which have no such limit, are not affected.
+- **Checked on a local server only**, on 25 December, with the real model provider and a headless browser:
   - the official MCP TypeScript client completed a whole order against the typed schemas;
-  - sign-in was refused with `429` after five wrong passwords, and identically for an email that is not registered;
-  - the delivery estimate changed with a saved delivery point;
-  - the order stream pushed `PLACED` to `DELIVERED` and the server ended it, with no polling request from the page;
-  - the reply arrived in pieces;
+  - the order stream pushed every stage from `PLACED` to `DELIVERED` and the server ended it, with no polling request from the page; a wrong password for an email that is not registered was answered exactly like one that is;
   - a dish from another restaurant left the order unchanged and came with a "Start a new order with this" button;
-  - "order my usual" added the remembered dish and prepared a review;
   - a new limit below the order's total left the order unchanged, and the reply stated the amount over;
   - an allergen question was answered after a menu read;
   - forgetting kept the two orders and emptied what is remembered.
   - in the browser after the review fixes: the "Your usual" row, the "What Genie remembers" dialog at 1280 px and 390 px, and a typed "yes" straight after a review placed that one order, while a "yes" after a reply about something else placed nothing.
 - **`npm run check`**: 1496 tests in 28 files pass.
-- **Not yet checked**: the stream and the limits behind the host's proxy; in a browser, the "Reconnecting…" note and a refused location request; a screen reader; real-Postgres concurrency for the new routes.
-- **On the live link (checked 24 December, commit `092bd29`)**: the MCP server has been used from outside by plain HTTP, Python `requests`, the Python MCP SDK and a coding agent, each completing calls with a fresh token; a whole order has been placed, tracked and cancelled. [docs/MCP_GUIDE.md](docs/MCP_GUIDE.md) has the exact steps. In the web app, sign-up with a profile, sign-in, adding dishes with the buttons, review, place, tracking and cancel were walked through in a browser at 1280 px and 390 px wide. One order was watched in real time from `PLACED` to `DELIVERED` (31 minutes, the estimate given when it was placed); cancelling was offered until it left the restaurant and refused afterwards.
+- **Not yet checked**: in a browser, the "Reconnecting…" note and a refused location request; a screen reader; a real phone; the microphone with a real voice; real-Postgres concurrency for the new routes beyond the CI suite.
+- **Checked on the live link on 24 December (commit `092bd29`)**: the MCP server was used from outside by plain HTTP, Python `requests`, the Python MCP SDK and a coding agent, each completing calls with a fresh token. [docs/MCP_GUIDE.md](docs/MCP_GUIDE.md) has the exact steps. In the web app, sign-up with a profile, sign-in, adding dishes with the buttons, review, place, tracking and cancel were walked through in a browser at 1280 px and 390 px wide. One order was watched in real time from `PLACED` to `DELIVERED` (31 minutes, the estimate given when it was placed); cancelling was offered until it left the restaurant and refused afterwards.
 - **The chat assistant is switched on at the live link**, since 24 December 2026. The model provider account it uses has a low daily request limit, and one message uses several requests; once the limit is reached, a chat message answers that the assistant could not be reached, and nothing is changed.
 - **One complete evaluation run with the real model** was made on 25 December at commit `2030be0`: 45 of 48 cases passed and no case broke a safety rule. See "Evaluation" for the three failures and the report file.
 
