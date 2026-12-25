@@ -27,6 +27,11 @@ export interface OrderEventsDeps {
 /** One account may follow this many orders live at once (a few tabs). */
 export const MAX_STREAMS_PER_USER = 3;
 /**
+ * Streams open for all accounts together. Each costs a few small reads every fifteen seconds;
+ * this many stay well inside what one small instance and its database connections carry.
+ */
+export const MAX_STREAMS_FOR_EVERYONE = 200;
+/**
  * A cancellation has no stored time to wait for, so the order is also looked at this often.
  * Each look is a handful of primary-key reads (the token, the order, its items, its
  * restaurant) per open stream: small next to the five-second polling this replaced.
@@ -48,6 +53,28 @@ export function openOrderStreamCount(userId?: string): number {
   let total = 0;
   for (const count of openStreams.values()) total += count;
   return total;
+}
+
+/**
+ * Why one more stream cannot be opened, or null when it can. One account gets a few; all
+ * accounts together get a number the instance can carry, because any token may follow its
+ * orders and each open stream reads the order again every few seconds.
+ */
+export function streamsAreFull(
+  openForUser: number,
+  openForEveryone: number,
+  limits = { perUser: MAX_STREAMS_PER_USER, everyone: MAX_STREAMS_FOR_EVERYONE },
+): { message: string; limit: number } | null {
+  if (openForUser >= limits.perUser) {
+    return { message: 'Too many live order updates are open for this account.', limit: limits.perUser };
+  }
+  if (openForEveryone >= limits.everyone) {
+    return {
+      message: 'Live order updates are busy right now. The order can still be read.',
+      limit: limits.everyone,
+    };
+  }
+  return null;
 }
 
 function releaseStream(userId: string): void {
@@ -92,13 +119,19 @@ export function orderEventsRoutes(deps: OrderEventsDeps): Router {
     // Stored at placement and never changed, so they are read once.
     const times = await orderStageTimes(db, user, orderId);
 
+    // The person may have left while the order was being read. A response that has already
+    // closed does not report its closing to a listener added afterwards, so a place taken
+    // now might not be given back until the order is finished.
+    if (res.closed) return;
+
     // Counted and checked in one step, with no `await` in between, so two requests arriving
     // together cannot both take the last place.
     const alreadyOpen = openOrderStreamCount(user.id);
-    if (alreadyOpen >= MAX_STREAMS_PER_USER) {
-      throw new AppError('RATE_LIMITED', 'Too many live order updates are open for this account.', {
+    const full = streamsAreFull(alreadyOpen, openOrderStreamCount());
+    if (full) {
+      throw new AppError('RATE_LIMITED', full.message, {
         retryable: true,
-        details: { max_open_streams: MAX_STREAMS_PER_USER },
+        details: { max_open_streams: full.limit },
         nextStep:
           'Close another page that is following an order, or read the order with GET /api/orders/{id}.',
       });

@@ -5,10 +5,12 @@ import { authenticate } from '../src/auth/tokens.ts';
 import { importDataset } from '../src/catalog/import.ts';
 import { orders } from '../src/db/schema.ts';
 import {
+  MAX_STREAMS_FOR_EVERYONE,
   MAX_STREAMS_PER_USER,
   nextStageAt,
   openOrderStreamCount,
   orderEventId,
+  streamsAreFull,
 } from '../src/http/order-events-routes.ts';
 import { followOrder } from '../web/src/lib/order-stream.ts';
 import { fixtureCopy } from './fixtures/catalogue.ts';
@@ -271,6 +273,35 @@ describe('what a stream costs the server', () => {
     await vi.waitFor(() => expect(openOrderStreamCount(user.id)).toBe(0));
     const closed = logged().find((line) => line.msg === 'order stream closed' && line.orderId === orderId);
     expect(closed).toMatchObject({ userId: user.id, reason: 'client_gone', ms: expect.any(Number) });
+  });
+
+  it('holds no place for clients that leave around the moment the stream starts', async () => {
+    const { user, token, orderId } = await shopperWithOrder();
+    // Requests given up at slightly different moments: before the order is read, while it is
+    // being read, and just after the first event. None may keep a place afterwards.
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const leaving = new AbortController();
+      const request = fetch(`${app.baseUrl}/api/orders/${orderId}/events`, {
+        headers: { authorization: `Bearer ${token}` },
+        signal: leaving.signal,
+      }).catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, attempt * 2));
+      leaving.abort();
+      await request;
+    }
+    await vi.waitFor(() => expect(openOrderStreamCount(user.id)).toBe(0), { timeout: 3000 });
+  });
+
+  it('refuses a stream beyond the number for one account, and beyond the number for everyone', () => {
+    const limits = { perUser: 3, everyone: 10 };
+    expect(streamsAreFull(0, 0, limits)).toBeNull();
+    expect(streamsAreFull(2, 9, limits)).toBeNull();
+    expect(streamsAreFull(3, 3, limits)).toMatchObject({ limit: 3 });
+    expect(streamsAreFull(0, 10, limits)).toMatchObject({ limit: 10 });
+    // The real numbers: a few per account, and a bound for all accounts together.
+    expect(streamsAreFull(MAX_STREAMS_PER_USER, MAX_STREAMS_PER_USER)).not.toBeNull();
+    expect(streamsAreFull(0, MAX_STREAMS_FOR_EVERYONE)).not.toBeNull();
+    expect(streamsAreFull(0, MAX_STREAMS_FOR_EVERYONE - 1)).toBeNull();
   });
 
   it('lets one user hold a few streams and answers 429 beyond that, without touching other users', async () => {
