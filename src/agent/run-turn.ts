@@ -408,6 +408,9 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
       reply = await model.complete({
         messages,
         tools,
+        // The last step may not call a tool: a model that has searched again and again is
+        // made to say in words where things stand, and the person gets an answer.
+        toolChoice: steps === limits.maxSteps ? 'none' : 'auto',
         signal: deps.signal ? AbortSignal.any([timeLeft, deps.signal]) : timeLeft,
       });
     } catch (error) {

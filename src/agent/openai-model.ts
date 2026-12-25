@@ -170,7 +170,7 @@ export function createOpenAiModel(options: OpenAiModelOptions): ChatModel {
           type: 'function',
           function: { name: tool.name, description: tool.description, parameters: tool.parameters },
         })),
-        tool_choice: 'auto',
+        tool_choice: request.toolChoice ?? 'auto',
         // This model family calls functions on Chat Completions only with reasoning switched off.
         reasoning_effort: 'none',
         max_completion_tokens: MAX_OUTPUT_TOKENS,

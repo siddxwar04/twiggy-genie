@@ -78,6 +78,13 @@ describe('the OpenAI client', () => {
     expect(String(calls[0]?.init.body)).not.toContain(KEY);
   });
 
+  it('asks for an answer in words when the turn has no step left for a tool', async () => {
+    const { send, calls } = fakeFetch(200, { choices: [{ message: { role: 'assistant', content: 'Hi' } }] });
+    const model = createOpenAiModel({ apiKey: KEY, model: 'm', fetch: send });
+    await model.complete({ messages: [{ role: 'user', text: 'hello' }], tools: [], toolChoice: 'none' });
+    expect((JSON.parse(String(calls[0]?.init.body)) as { tool_choice: string }).tool_choice).toBe('none');
+  });
+
   it('reads text, tool calls and token counts from the answer', async () => {
     const { send } = fakeFetch(200, {
       choices: [

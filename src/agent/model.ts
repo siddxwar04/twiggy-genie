@@ -43,6 +43,8 @@ export interface ModelReply {
 export interface ModelRequest {
   messages: ChatMessage[];
   tools: ToolDefinition[];
+  /** 'none' asks for an answer in words: the model may not call a tool in this step. Default 'auto'. */
+  toolChoice?: 'auto' | 'none';
   /** Aborts the request when the turn runs out of time. */
   signal?: AbortSignal;
 }

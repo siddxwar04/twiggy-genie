@@ -625,6 +625,28 @@ describe('when something goes wrong', () => {
     expect(answer.types.at(-1)).toBe('done');
   });
 
+  it('on its last step the model is asked for words, not tools, so a long search still ends in an answer', async () => {
+    const user = await person();
+    model.play([
+      ...Array.from({ length: 5 }, () => ({
+        toolCalls: [toolCall('search_restaurants', { query: 'dosa' })],
+      })),
+      { text: 'I found dosa places; tell me which one you would like.' },
+    ]);
+    const answer = await user.say('find me something');
+
+    expect(model.requests.map((request) => request.toolChoice)).toEqual([
+      'auto',
+      'auto',
+      'auto',
+      'auto',
+      'auto',
+      'none',
+    ]);
+    expect(answer.of('done')[0]).toMatchObject({ reason: 'completed', steps: 6, tool_calls: 5 });
+    expect(answer.of('text').at(-1)?.text).toContain('tell me which one');
+  });
+
   it('a model that keeps calling tools is stopped at the step limit', async () => {
     const user = await person();
     model.play(Array.from({ length: 20 }, () => ({ toolCalls: [toolCall('view_cart')] })));
