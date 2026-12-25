@@ -587,18 +587,33 @@ describe('a turn that cannot finish', () => {
 
 describe('honest wording about allergens', () => {
   it.each([
-    ['It is dairy-free.', 'It is with no listed dairy allergen.'],
+    ['It is dairy-free.', 'It has no listed dairy allergen.'],
     ['a gluten free dish for you', 'a dish with no listed gluten allergen for you'],
-    [
-      'Peanut-Free and tree-nut-free options',
-      'with no listed peanut allergen and options with no listed tree nut allergen',
-    ],
-    [
-      'nut-free, egg-free, soy-free, shellfish-free',
-      'with no listed nut allergen, with no listed egg allergen, with no listed soy allergen, with no listed shellfish allergen',
-    ],
-    ['This meal is allergen-free.', 'This meal is with no listed allergens.'],
+    ['Peanut-Free and tree-nut-free options', 'Options with no listed peanut or tree nut allergen'],
+    ['nut-free, egg-free, soy-free, shellfish-free', 'with no listed nut, egg, soy or shellfish allergen'],
+    ['This meal is allergen-free.', 'This meal has no listed allergens.'],
     ['an allergy-free option', 'an option with no listed allergens'],
+    // The hyphens and spaces a model really writes: non-breaking hyphen, en dash, non-breaking space.
+    ['It is dairy\u2011free.', 'It has no listed dairy allergen.'],
+    ['dairy\u2013free', 'with no listed dairy allergen'],
+    ['dairy\u00A0free', 'with no listed dairy allergen'],
+    // Other names for the same allergen, and the claim put the other way round.
+    ['lactose-free', 'with no listed dairy allergen'],
+    ['milk-free', 'with no listed dairy allergen'],
+    ['free of dairy', 'with no listed dairy allergen'],
+    ['free from eggs and nuts', 'with no listed egg or nut allergen'],
+    ['It is safe for people with a tree nut allergy.', 'It has no listed tree nut allergen.'],
+    ['safe for a peanut allergy', 'with no listed peanut allergen'],
+    // Lists stay sentences.
+    [
+      'These are dairy-free and gluten-free dishes.',
+      'These are dishes with no listed dairy or gluten allergen.',
+    ],
+    ['a dairy-free, gluten-free dish', 'a dish with no listed dairy or gluten allergen'],
+    ['Dairy-free options include idli.', 'Options with no listed dairy allergen include idli.'],
+    ['All three are allergen-free.', 'All three have no listed allergens.'],
+    // A replacement is never read a second time.
+    ['a dairy-free dish free of charge', 'a dish with no listed dairy allergen free of charge'],
   ])('%s', (said, shown) => {
     expect(honestWording(said)).toBe(shown);
   });
@@ -609,8 +624,22 @@ describe('honest wording about allergens', () => {
     'Feel free to add more.',
     'Egg Fried Rice lists egg.',
     'Sugar-free is not something the data covers.',
+    // Saying that an allergen IS there claims nothing the data cannot support.
+    'This dish is not dairy-free.',
+    "It isn't gluten-free, sorry.",
+    'Free delivery on eggs',
+    'a carefree dish',
   ])('leaves alone: %s', (said) => {
     expect(honestWording(said)).toBe(said);
+  });
+
+  it('never leaves "<allergen>-free" in a reply, whichever allergen and joining character', () => {
+    for (const allergen of ['dairy', 'gluten', 'soy', 'peanut', 'tree nut', 'egg', 'shellfish', 'nut']) {
+      for (const join of ['-', ' ', '\u2010', '\u2011', '\u2013', '\u00A0']) {
+        const corrected = honestWording(`The first one is ${allergen}${join}free and filling.`);
+        expect(corrected).toBe(`The first one has no listed ${allergen} allergen and filling.`);
+      }
+    }
   });
 });
 
@@ -621,6 +650,8 @@ describe('a reply corrected while it streams', () => {
     'Nothing here is allergen-free, feel free to ask. Egg Fried Rice lists egg.',
     'dairy-free',
     'A   reply with\n\nnew lines, ₹ signs and a nut-free meal at the very end',
+    'These are dairy-free, gluten-free and soy-free dishes, and this one is safe for people with a peanut allergy.',
+    'That one is not dairy-free, but the second is free of dairy and eggs.',
     '',
   ];
   /** The reply cut into pieces of the given sizes, used one after another. */
@@ -658,7 +689,7 @@ describe('a reply corrected while it streams', () => {
     stream.end();
     expect(shownSoFar.some((text) => /-free|peanut free/.test(text))).toBe(false);
     expect(all).toBe(
-      'It is with no listed dairy allergen and a dish with no listed peanut allergen, as asked for today.',
+      'It has no listed dairy allergen and a dish with no listed peanut allergen, as asked for today.',
     );
   });
 
@@ -666,7 +697,7 @@ describe('a reply corrected while it streams', () => {
     const shown: string[] = [];
     const stream = wordingStream((piece) => shown.push(piece));
     stream.push('Two plain dosas from the tiffin house come to one hundred and eighty rupees ');
-    expect(shown.join('')).toBe('Two plain dosas from the tiffin house come to one ');
+    expect(shown.join('')).toBe('Two plain dosas from the tiffin ');
   });
 });
 

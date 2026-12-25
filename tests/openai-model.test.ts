@@ -492,6 +492,69 @@ describe('an answer read as it is written', () => {
     ]);
   });
 
+  const ask = (send: typeof fetch) =>
+    createOpenAiModel({ apiKey: KEY, model: 'm', fetch: send }).complete({
+      messages: [{ role: 'user', text: 'both' }],
+      tools: TOOLS,
+      onText: () => undefined,
+    });
+  const whole = (id: string, dishId: string, index?: number) => ({
+    ...(index === undefined ? {} : { index }),
+    id,
+    function: { name: 'add_to_cart', arguments: JSON.stringify({ dish_id: dishId }) },
+  });
+
+  it('keeps two whole calls apart when the provider numbers both of them 0', async () => {
+    const { send } = streamOf([
+      piece({ tool_calls: [whole('call_a', 'D9001', 0)] }),
+      piece({ tool_calls: [whole('call_b', 'D9002', 0)] }),
+      '[DONE]',
+    ]);
+    expect((await ask(send)).toolCalls).toEqual([
+      { id: 'call_a', name: 'add_to_cart', arguments: { dish_id: 'D9001' } },
+      { id: 'call_b', name: 'add_to_cart', arguments: { dish_id: 'D9002' } },
+    ]);
+  });
+
+  it('joins a call split without numbers when every part repeats its id', async () => {
+    const { send } = streamOf([
+      piece({ tool_calls: [{ id: 'call_a', function: { name: 'add_to_cart', arguments: '{"dish_id":' } }] }),
+      piece({ tool_calls: [{ id: 'call_a', function: { arguments: '"D9001"}' } }] }),
+      '[DONE]',
+    ]);
+    expect((await ask(send)).toolCalls).toEqual([
+      { id: 'call_a', name: 'add_to_cart', arguments: { dish_id: 'D9001' } },
+    ]);
+  });
+
+  it('returns at the end marker even if the provider leaves the connection open', async () => {
+    let cancelled = false;
+    const send = (async () => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const lines = `data: ${JSON.stringify(piece({ content: 'Done.' }))}\n\ndata: [DONE]\n\n`;
+          controller.enqueue(new TextEncoder().encode(lines));
+          // Never closed: without the end marker the read would wait for the turn's time limit.
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }) as typeof fetch;
+    const reply = await ask(send);
+    expect(reply.text).toBe('Done.');
+    expect(cancelled).toBe(true);
+  });
+
+  it('reads a last line that no line break ends', async () => {
+    const send = (async () => {
+      const text = `data: ${JSON.stringify(piece({ content: 'Hel' }))}\n\ndata: ${JSON.stringify(piece({ content: 'lo' }))}`;
+      return new Response(text, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }) as typeof fetch;
+    expect((await ask(send)).text).toBe('Hello');
+  });
+
   it('reads one JSON answer from a server that does not stream', async () => {
     const { send } = fakeFetch(200, { choices: [{ message: { role: 'assistant', content: 'Hi' } }] });
     const pieces: string[] = [];

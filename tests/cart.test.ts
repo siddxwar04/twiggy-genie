@@ -212,7 +212,7 @@ describe('one restaurant per cart', () => {
     const result = await user.add({ dish_id: 'D9007' });
     expect(result.error).toMatchObject({
       code: 'CART_RESTAURANT_MISMATCH',
-      details: { cart_restaurant_id: 'R901', dish_restaurant_id: 'R902' },
+      details: { cart_restaurant_id: 'R901', dish_restaurant_id: 'R902', dish_id: 'D9007' },
     });
     expect(result.error.next_step).toContain('replace_cart');
     expect(lines(await user.view())).toEqual(['D9001×1']);

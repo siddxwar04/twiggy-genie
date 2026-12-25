@@ -465,6 +465,7 @@ async function changeLine(
       details: {
         cart_restaurant_id: fromElsewhere.dish.restaurantId,
         dish_restaurant_id: dish.restaurantId,
+        dish_id: dish.id,
       },
       nextStep:
         'A cart holds one restaurant. Ask the user; then call add_to_cart again with replace_cart true to empty the cart first.',

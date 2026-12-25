@@ -162,13 +162,24 @@ function usageFrom(data: unknown): ModelReply['usage'] | null {
 }
 
 /**
- * Which call a streamed part belongs to. Providers that split a call number its parts
- * (`index`); one that sends each call whole gives no number, and then a part with an id
- * begins a new call and a part without one continues the last.
+ * Which call a streamed part belongs to. A provider that splits a call numbers its parts
+ * (`index`) and names the call (`id`) on the first part only. One that sends each call whole
+ * may give no number, or number every call 0. So: a part with an id already seen continues
+ * that call; a part whose number is taken by a call with another id begins a new call; a
+ * part with neither number nor id continues the last call.
  */
-function positionOf(part: Record<string, unknown>, callsBegun: number): number {
-  if (typeof part.index === 'number') return part.index;
-  return typeof part.id === 'string' ? callsBegun : callsBegun - 1;
+function positionOf(part: Record<string, unknown>, calls: (Record<string, unknown> | undefined)[]): number {
+  const id = typeof part.id === 'string' && part.id !== '' ? part.id : null;
+  if (id !== null) {
+    const sameCall = calls.findIndex((call) => call?.id === id);
+    if (sameCall >= 0) return sameCall;
+  }
+  if (typeof part.index === 'number') {
+    const there = calls[part.index];
+    const taken = there !== undefined && typeof there.id === 'string' && id !== null && there.id !== id;
+    return taken ? calls.length : part.index;
+  }
+  return id !== null ? calls.length : calls.length - 1;
 }
 
 /**
@@ -182,7 +193,7 @@ async function readStream(response: Response, onText: (piece: string) => void): 
   let text = '';
   let usage: ModelReply['usage'] = { inputTokens: 0, outputTokens: 0 };
   let sawAMessage = false;
-  const calls: Record<string, unknown>[] = [];
+  const calls: (Record<string, unknown> | undefined)[] = [];
 
   const takeChunk = (chunk: unknown) => {
     usage = usageFrom(chunk) ?? usage;
@@ -197,7 +208,7 @@ async function readStream(response: Response, onText: (piece: string) => void): 
     const parts = Array.isArray(delta.tool_calls) ? delta.tool_calls : [];
     for (const part of parts) {
       if (!isRecord(part)) continue;
-      const position = positionOf(part, calls.length);
+      const position = positionOf(part, calls);
       if (position < 0) continue;
       let call = calls[position];
       if (!call) {
@@ -216,26 +227,36 @@ async function readStream(response: Response, onText: (piece: string) => void): 
     }
   };
 
+  /** Reads one line of the stream. True once the provider has said the answer is complete. */
+  const takeLine = (line: string): boolean => {
+    if (!line.startsWith('data:')) return false;
+    const payload = line.slice('data:'.length).trim();
+    if (payload === '[DONE]') return true;
+    if (payload === '') return false;
+    try {
+      takeChunk(JSON.parse(payload));
+    } catch {
+      // One unreadable line is skipped; an answer with nothing readable fails below.
+    }
+    return false;
+  };
+
   const decoder = new TextDecoder();
   let unread = '';
+  let complete = false;
   try {
+    // Leaving the loop also lets go of the connection: a provider that keeps it open after
+    // "[DONE]" must not hold the turn until its time limit.
     for await (const bytes of response.body) {
       unread += decoder.decode(bytes as Uint8Array, { stream: true });
-      for (;;) {
-        const lineEnd = unread.indexOf('\n');
-        if (lineEnd < 0) break;
-        const line = unread.slice(0, lineEnd).trim();
+      for (let lineEnd = unread.indexOf('\n'); lineEnd >= 0 && !complete; lineEnd = unread.indexOf('\n')) {
+        complete = takeLine(unread.slice(0, lineEnd).trim());
         unread = unread.slice(lineEnd + 1);
-        if (!line.startsWith('data:')) continue;
-        const payload = line.slice('data:'.length).trim();
-        if (payload === '' || payload === '[DONE]') continue;
-        try {
-          takeChunk(JSON.parse(payload));
-        } catch {
-          // One unreadable line is skipped; an answer with nothing readable fails below.
-        }
       }
+      if (complete) break;
     }
+    // A last line that was not ended by a line break still counts.
+    if (!complete) takeLine(unread.trim());
   } catch (error) {
     // A stop asked for by the caller is passed on as it is; a broken connection is the provider's trouble.
     if (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError')) throw error;

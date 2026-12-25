@@ -320,6 +320,79 @@ describe('one chat turn', () => {
     ]);
   });
 
+  it('a dish that a search of this reply already shows is not shown a second time either', async () => {
+    const user = await person();
+    await user.tool('add_to_cart', { dish_id: 'D9001' });
+    model.play([
+      { toolCalls: [toolCall('search_restaurants', { query: 'dal tadka' })] },
+      { toolCalls: [toolCall('add_to_cart', { dish_id: 'D9007' })] },
+      { text: 'Your order has dishes from another restaurant.' },
+    ]);
+    const answer = await user.say('dal tadka please');
+    const shown = JSON.stringify(answer.of('results'));
+    expect(shown).toContain('D9007');
+    expect(answer.of('results')).toHaveLength(1);
+  });
+
+  it('shows the dish with its button when the model names it "id" instead of "dish_id"', async () => {
+    const user = await person();
+    await user.tool('add_to_cart', { dish_id: 'D9001' });
+    model.play([
+      { toolCalls: [toolCall('add_to_cart', { id: 'D9007' })] },
+      { text: 'Your order has dishes from another restaurant.' },
+    ]);
+    const answer = await user.say('dal tadka please');
+    // The page marks the row by the dish of the step, so the step carries it under its proper name.
+    expect(answer.of('tool_start').at(-1)?.arguments).toEqual({ dish_id: 'D9007' });
+    const row = answer.of('results').at(-1) as Json;
+    expect(row.data.dishes.map((dish: Json) => dish.id)).toEqual(['D9007']);
+  });
+
+  it('the model cannot move an order to another restaurant by taking its dishes out one at a time', async () => {
+    // Found in review: without `replace_cart` a model emptied the order line by line and
+    // filled it from another restaurant, and a review card was offered for the replacement.
+    const user = await person();
+    await user.tool('add_to_cart', { dish_id: 'D9001', quantity: 2 });
+    await user.tool('add_to_cart', { dish_id: 'D9002' });
+    model.play([
+      { toolCalls: [toolCall('add_to_cart', { dish_id: 'D9001', mode: 'set', quantity: 0 })] },
+      { toolCalls: [toolCall('add_to_cart', { dish_id: 'D9002', mode: 'remove' })] },
+      { toolCalls: [toolCall('add_to_cart', { dish_id: 'D9007' })] },
+      { toolCalls: [toolCall('preview_order', {})] },
+      { text: 'I took both dosas out. Dal Tadka is from another restaurant; it is shown below.' },
+    ]);
+    const answer = await user.say('keep my order under 250 rupees');
+
+    // Nothing of the other restaurant is in the order, and no order was prepared for it.
+    const cart = (await user.tool('view_cart')) as Json;
+    expect(cart.items.map((item: Json) => item.dish_id)).not.toContain('D9007');
+    expect(cart.restaurant?.id ?? null).not.toBe('R902');
+    expect(answer.of('confirmation_required')).toEqual([]);
+    // The page's last cart is the real one, and the dish comes as a row for the customer's own press.
+    const lastCart = answer.of('cart').at(-1)?.cart as Json;
+    expect(lastCart.items).toEqual(cart.items);
+    const refused = answer.of('tool_end').find((step) => step.code === 'CART_RESTAURANT_MISMATCH');
+    expect(refused).toMatchObject({ ok: false, name: 'add_to_cart' });
+    const row = answer.of('results').at(-1) as Json;
+    expect(row.data.dishes.map((dish: Json) => dish.id)).toEqual(['D9007']);
+    // The model is told what happened and what it may not do.
+    const told = JSON.stringify(model.requests[3]?.messages.at(-1));
+    expect(told).toContain('another restaurant than the order the customer had');
+  });
+
+  it('the model can still swap a dish for another one of the same restaurant', async () => {
+    const user = await person();
+    await user.tool('add_to_cart', { dish_id: 'D9001' });
+    model.play([
+      { toolCalls: [toolCall('add_to_cart', { dish_id: 'D9001', mode: 'set', quantity: 0 })] },
+      { toolCalls: [toolCall('add_to_cart', { dish_id: 'D9002' })] },
+      { text: 'Swapped the Plain Dosa for the Paneer Dosa.' },
+    ]);
+    await user.say('swap the plain dosa for the paneer dosa');
+    const cart = (await user.tool('view_cart')) as Json;
+    expect(cart.items.map((item: Json) => item.dish_id)).toEqual(['D9002']);
+  });
+
   it('a reply never says "dairy-free": the words the data supports are put in its place', async () => {
     const user = await person();
     model.play([{ text: 'Plain Dosa is vegetarian and dairy-free, a peanut-free option.' }]);

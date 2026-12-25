@@ -56,6 +56,22 @@ export function withoutStartingAgain(args: Record<string, unknown>): Record<stri
   return kept;
 }
 
+/**
+ * The arguments of an add with the dish under its proper name. A model sometimes writes
+ * "id" or "dish"; the server reads those too, but the rules here and the page look at
+ * `dish_id`.
+ */
+export function withDishId(args: Record<string, unknown>): Record<string, unknown> {
+  if (typeof args.dish_id === 'string') return args;
+  for (const name of ['id', 'dishId', 'dish', 'item_id', 'item']) {
+    const value = args[name];
+    if (typeof value !== 'string') continue;
+    const { [name]: _moved, ...rest } = args;
+    return { ...rest, dish_id: value };
+  }
+  return args;
+}
+
 export interface TurnLimits {
   /** Model calls per turn. A normal order is four: search, add, preview, reply. */
   maxSteps: number;
@@ -283,6 +299,17 @@ function searchesForSomething(args: Record<string, unknown>): boolean {
 const OTHER_RESTAURANT =
   'The customer\'s order holds dishes from another restaurant, and one order comes from one restaurant. You cannot empty their order. Call no more tools. Tell them this in one or two sentences, and that they can keep their order or press "Start a new order with this" on the dish the app now shows.';
 
+const ORDER_MOVED_ELSEWHERE =
+  "That dish is from another restaurant than the order the customer had when they wrote, so it was not kept in the order. Starting an order at another restaurant is the customer's own press, never yours. Call no more tools. Say plainly what is in their order now (look at the cart in the last tool result), which dishes you took out if you took any out, and that they can add the dish the app now shows with its own button.";
+
+/** The restaurant a cart's dishes are from; null for an empty cart. */
+function restaurantOf(cart: Record<string, unknown>): string | null {
+  const hasItems = Array.isArray(cart.items) && cart.items.length > 0;
+  return hasItems && isRecord(cart.restaurant) && typeof cart.restaurant.id === 'string'
+    ? cart.restaurant.id
+    : null;
+}
+
 /** The ids of the dishes in a search or menu result, to know which rows are already on screen. */
 function dishIdsIn(body: Record<string, unknown>): string[] {
   const ids: string[] = [];
@@ -295,9 +322,11 @@ function dishIdsIn(body: Record<string, unknown>): string[] {
     if (!Array.isArray(list)) continue;
     for (const entry of list) {
       if (!isRecord(entry)) continue;
-      collect(entry.dishes);
+      // A search row carries its dishes as `matching_dishes`; a group of alternatives holds rows.
+      collect(entry.matching_dishes);
       if (Array.isArray(entry.restaurants)) {
-        for (const restaurant of entry.restaurants) if (isRecord(restaurant)) collect(restaurant.dishes);
+        for (const restaurant of entry.restaurants)
+          if (isRecord(restaurant)) collect(restaurant.matching_dishes);
       }
     }
   }
@@ -358,6 +387,8 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
   let saidALimit = false;
   let alreadyAsked = false;
   let dishesInCart: unknown[] = [];
+  // The restaurant of the order as the customer left it, when it held anything.
+  let restaurantAtStart: string | null = null;
   // A dish the customer ordered before is theirs to name with "my usual" or "the same again".
   const memory = input.memory ?? null;
   const dishesRemembered: unknown[] = [
@@ -389,6 +420,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
     const cartIsEmpty = items.length === 0;
     alreadyAsked = askedLastTurn(input.history);
     dishesInCart = items.map((item) => (isRecord(item) ? item.dish_id : null));
+    restaurantAtStart = restaurantOf(cart.body);
     nothingToConfirm = isTypedConfirm(input.text) && cartIsEmpty && !alreadyAsked;
 
     tools = toolsForModel(await session.listTools());
@@ -464,7 +496,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
     }
 
     const limited = withLimit(call, limit);
-    const args = call.name === 'add_to_cart' ? withoutStartingAgain(limited) : limited;
+    const args = call.name === 'add_to_cart' ? withDishId(withoutStartingAgain(limited)) : limited;
     emit({ type: 'tool_start', id: call.id, name: call.name, arguments: args });
 
     // The model proposes; it does not choose for a customer who named nothing. When every
@@ -517,7 +549,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
         // ask its user. Here the customer is given the dish with its own button instead.
         end(false, 'CART_RESTAURANT_MISMATCH', text(error.message), null);
         const details = isRecord(error.details) ? error.details : {};
-        await showDish(args.dish_id, details.dish_restaurant_id);
+        await showDish(details.dish_id ?? args.dish_id, details.dish_restaurant_id);
         return JSON.stringify({
           ok: false,
           error: { code: 'CART_RESTAURANT_MISMATCH', message: OTHER_RESTAURANT },
@@ -525,6 +557,29 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
       }
       end(false, text(error.code), text(error.message), text(error.next_step));
       return resultForModel(outcome.body);
+    }
+
+    // One order comes from one restaurant, and moving an order to another restaurant is the
+    // customer's press. The model is not offered `replace_cart`, but it can take lines out
+    // one at a time (a customer may ask for that), and a scripted model in a review emptied
+    // an order that way and filled it from another restaurant in the same turn. So: in a
+    // turn that began with dishes in the order, an add that lands at another restaurant is
+    // taken out again, and the customer gets the dish with its own button.
+    const landedAt = call.name === 'add_to_cart' ? restaurantOf(outcome.body) : null;
+    if (restaurantAtStart !== null && landedAt !== null && landedAt !== restaurantAtStart) {
+      // Only the dish of this call is taken out again; whatever else is there stays.
+      const undone = await session
+        .call('add_to_cart', { dish_id: args.dish_id, quantity: 0, mode: 'set' })
+        .catch(() => null);
+      const cartNow = undone?.ok ? undone.body : outcome.body;
+      emit(cartEvent(cartNow));
+      end(false, 'CART_RESTAURANT_MISMATCH', 'Genie does not move your order to another restaurant.', null);
+      await showDish(args.dish_id, landedAt);
+      return JSON.stringify({
+        ok: false,
+        error: { code: 'CART_RESTAURANT_MISMATCH', message: ORDER_MOVED_ELSEWHERE },
+        cart: { items: cartNow.items, total: cartNow.total },
+      });
     }
 
     end(true, null, null, null);
