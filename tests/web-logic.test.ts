@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   asWav,
@@ -300,6 +302,28 @@ describe('what the order ticket shows', () => {
     expect(isActive({ ...placed, status: 'OUT_FOR_DELIVERY' })).toBe(true);
     expect(isActive({ ...placed, status: 'DELIVERED' })).toBe(false);
     expect(isActive({ ...placed, status: 'CANCELLED' })).toBe(false);
+  });
+});
+
+describe('what is shipped to the browser', () => {
+  const webSource = path.join(import.meta.dirname, '..', 'web', 'src');
+  const files = (readdirSync(webSource, { recursive: true }) as string[])
+    .filter((name) => /\.(ts|tsx|css)$/.test(name))
+    .map((name) => ({ name, text: readFileSync(path.join(webSource, name), 'utf8') }));
+
+  it('invariant 15: the web source reads no build-time setting, so no key can be built into the bundle', () => {
+    expect(files.length).toBeGreaterThan(15);
+    for (const { name, text } of files) {
+      expect(text, name).not.toMatch(/import\.meta\.env|process\.env|VITE_[A-Z]/);
+    }
+  });
+
+  it('invariant 15: the web source holds nothing shaped like a key or a database address', () => {
+    for (const { name, text } of files) {
+      expect(text, name).not.toMatch(
+        /sk-[A-Za-z0-9_-]{16,}|AIza[A-Za-z0-9_-]{16,}|AQ\.[A-Za-z0-9_-]{16,}|postgres(ql)?:\/\//,
+      );
+    }
   });
 });
 
