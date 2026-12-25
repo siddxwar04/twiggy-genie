@@ -622,7 +622,7 @@ describe('honest wording about allergens', () => {
     'This dish has no listed dairy allergen.',
     'Delivery is free above nothing; there is no fee in this app.',
     'Feel free to add more.',
-    'Egg Fried Rice lists egg.',
+    'Egg Toastie lists egg.',
     'Sugar-free is not something the data covers.',
     // Saying that an allergen IS there claims nothing the data cannot support.
     'This dish is not dairy-free.',
@@ -676,9 +676,9 @@ describe('a snapshot the model copied into its reply', () => {
 
 describe('a reply corrected while it streams', () => {
   const REPLIES = [
-    'I added Jeera Rice, keeping it vegetarian and dairy-free as requested. Please check the review.',
+    'I added Lemon Millet, keeping it vegetarian and dairy-free as requested. Please check the review.',
     'Here is a gluten free dish and a tree-nut-free option; both are peanut-free.',
-    'Nothing here is allergen-free, feel free to ask. Egg Fried Rice lists egg.',
+    'Nothing here is allergen-free, feel free to ask. Egg Toastie lists egg.',
     'dairy-free',
     'A   reply with\n\nnew lines, ₹ signs and a nut-free meal at the very end',
     'These are dairy-free, gluten-free and soy-free dishes, and this one is safe for people with a peanut allergy.',
