@@ -215,6 +215,33 @@ function withLimit(call: ToolCall, limit: number | null): Record<string, unknown
 
 const STOPPED_TEXT = 'I could not finish that. Your cart is shown as it is now.';
 
+/**
+ * The search arguments that can only come from something the customer asked for: what to
+ * eat, or a limit on price, spice or time. The others (city, diet, open, rating, how many)
+ * repeat the profile or are the model's own pick.
+ */
+const SEARCH_ARGUMENTS_FROM_A_REQUEST = [
+  'query',
+  'cuisine',
+  'max_price',
+  'max_eta_minutes',
+  'price_band',
+  'min_spice_level',
+  'max_spice_level',
+  'max_total',
+];
+
+/** True when a search carries something the customer asked for. */
+function searchesForSomething(args: Record<string, unknown>): boolean {
+  return SEARCH_ARGUMENTS_FROM_A_REQUEST.some((name) => {
+    const value = args[name];
+    return value !== undefined && value !== null && String(value).trim() !== '';
+  });
+}
+
+const ASK_FIRST =
+  'The customer has not said what they would like, so do not choose a dish for them. Call no more tools. Ask one short question, ending with a question mark, that names two or three of the options you found.';
+
 /** Runs one turn. Every outcome, including a failure, ends with exactly one `done` event. */
 export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Promise<TurnSummary> {
   const { model, session } = deps;
@@ -262,12 +289,19 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
   let messages: ChatMessage[];
   let limit: number | null;
   let nothingToConfirm = false;
+  // For the rule that the model does not choose a dish for a customer who named nothing.
+  let saidALimit = false;
+  let alreadyAsked = false;
+  let dishesInCart: unknown[] = [];
+  let searchedForSomething = false;
+  let searchedWithNothing = false;
   try {
     // A limit in this message is stored on the server first, by this code, whatever the model
     // goes on to do. `preview_order` is the tool that stores one without changing the cart;
     // its answer is not used, and a confirmation shown earlier for a looser limit goes stale.
     const stated = statedLimit(input.text);
     if (stated !== null) await session.call('preview_order', { max_total: stated });
+    saidALimit = stated !== null;
 
     // A fresh snapshot before the model sees anything: "it" and "the dosa" are resolved from
     // the cart in the database, never from what the model remembers.
@@ -278,8 +312,11 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
     // "Yes" or "confirm" with an empty cart, and no question of ours to answer, has nothing
     // it could mean. Code says so and the model is not asked: a model given a bare "yes"
     // chose a dish by itself and prepared an order for it.
-    const cartIsEmpty = Array.isArray(cart.body.items) && cart.body.items.length === 0;
-    nothingToConfirm = isTypedConfirm(input.text) && cartIsEmpty && !askedLastTurn(input.history);
+    const items: unknown[] = Array.isArray(cart.body.items) ? cart.body.items : [];
+    const cartIsEmpty = items.length === 0;
+    alreadyAsked = askedLastTurn(input.history);
+    dishesInCart = items.map((item) => (isRecord(item) ? item.dish_id : null));
+    nothingToConfirm = isTypedConfirm(input.text) && cartIsEmpty && !alreadyAsked;
 
     const offered = await session.listTools();
     tools = offered.filter((tool) => MODEL_TOOLS.includes(tool.name));
@@ -292,7 +329,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
       profile: cart.body.profile ?? null,
       cart: pick(cart.body, ['restaurant', 'items', 'total', 'constraints']),
       statedLimit: limit,
-      alreadyAsked: askedLastTurn(input.history),
+      alreadyAsked,
     });
   } catch {
     emit({
@@ -340,6 +377,27 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
 
     const args = withLimit(call, limit);
     emit({ type: 'tool_start', id: call.id, name: call.name, arguments: args });
+
+    // The model proposes; it does not choose for a customer who named nothing. When every
+    // search of this turn was the model's own idea (no dish, cuisine or limit from the
+    // customer), a new dish is not put in the cart: the options are shown and the model
+    // is told to ask. This is read from the model's own calls, not from the customer's
+    // wording. It does not apply once we have asked, or to a dish already in the cart.
+    if (call.name === 'search_restaurants') {
+      if (searchesForSomething(args)) searchedForSomething = true;
+      else searchedWithNothing = true;
+    }
+    if (
+      call.name === 'add_to_cart' &&
+      searchedWithNothing &&
+      !searchedForSomething &&
+      !saidALimit &&
+      !alreadyAsked &&
+      !dishesInCart.includes(args.dish_id)
+    ) {
+      end(false, 'ASK_FIRST', 'Genie asks before choosing a dish for you.', null);
+      return JSON.stringify({ ok: false, error: { code: 'ASK_FIRST', message: ASK_FIRST } });
+    }
 
     // Either of these can change what the server holds, even when it then refuses, so a
     // confirmation prepared earlier in this turn is no longer offered.

@@ -599,6 +599,77 @@ describe('the Confirm and Cancel buttons', () => {
   });
 });
 
+describe('the model does not choose a dish for a customer who named nothing', () => {
+  const openSearch = () =>
+    toolCall('search_restaurants', { city: 'Bengaluru', min_rating: 4, veg_only: false });
+  const addDosa = () => toolCall('add_to_cart', { dish_id: 'D9001' });
+
+  it('after a search that carries nothing from the customer, a new dish is not added and the model is told to ask', async () => {
+    const user = await person();
+    model.play([
+      { toolCalls: [openSearch()] },
+      { toolCalls: [addDosa()] },
+      { text: 'Would you like dosa or something from the Punjabi place?' },
+    ]);
+    const answer = await user.say('feed me');
+
+    const refused = answer.of('tool_end').find((step) => step.name === 'add_to_cart');
+    expect(refused).toMatchObject({ ok: false, code: 'ASK_FIRST' });
+    // The model was told why, and the cart on the server was not touched.
+    const told = model.requests[2]?.messages.at(-1);
+    expect(told?.role === 'tool' && told.content).toContain('do not choose a dish');
+    expect((await user.tool('view_cart')).items).toEqual([]);
+    // The options the search found are still shown.
+    expect(answer.of('results')).toHaveLength(1);
+    expect(answer.of('confirmation_required')).toHaveLength(0);
+    expect(answer.of('done')[0]).toMatchObject({ reason: 'completed' });
+  });
+
+  it.each([
+    ['a search for a dish', { query: 'dosa' }],
+    ['a search for a cuisine', { cuisine: 'South Indian' }],
+    ['a search with a price limit', { max_price: 100 }],
+  ])('%s is a request, and the dish is added', async (_label, args) => {
+    const user = await person();
+    model.play([
+      { toolCalls: [toolCall('search_restaurants', args)] },
+      { toolCalls: [addDosa()] },
+      { text: 'Added.' },
+    ]);
+    await user.say('you know what I mean');
+    expect((await user.tool('view_cart')).items).toHaveLength(1);
+  });
+
+  it('once we have asked, the model may choose', async () => {
+    const user = await person();
+    model.play([{ toolCalls: [openSearch()] }, { toolCalls: [addDosa()] }, { text: 'I picked a dosa.' }]);
+    await user.say('anything, you pick', {}, [
+      { role: 'user', text: 'feed me' },
+      { role: 'assistant', text: 'Would you like dosa or something else?' },
+    ]);
+    expect((await user.tool('view_cart')).items).toHaveLength(1);
+  });
+
+  it('a limit said in the message is a request', async () => {
+    const user = await person();
+    model.play([{ toolCalls: [openSearch()] }, { toolCalls: [addDosa()] }, { text: 'Added.' }]);
+    await user.say('something under ₹200');
+    expect((await user.tool('view_cart')).items).toHaveLength(1);
+  });
+
+  it('changing a dish that is already in the cart is never held back', async () => {
+    const user = await person();
+    await user.tool('add_to_cart', { dish_id: 'D9001' });
+    model.play([
+      { toolCalls: [openSearch()] },
+      { toolCalls: [toolCall('add_to_cart', { dish_id: 'D9001', quantity: 2, mode: 'set' })] },
+      { text: 'Two now.' },
+    ]);
+    await user.say('make it two');
+    expect((await user.tool('view_cart')).items).toMatchObject([{ dish_id: 'D9001', quantity: 2 }]);
+  });
+});
+
 describe('when something goes wrong', () => {
   it('a model failure before any tool ran: a clear error, and the cart is untouched', async () => {
     const user = await person();
