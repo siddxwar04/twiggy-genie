@@ -671,17 +671,58 @@ describe('the model does not choose a dish for a customer who named nothing', ()
 });
 
 describe('when something goes wrong', () => {
-  it('a model failure before any tool ran: a clear error, and the cart is untouched', async () => {
+  it('a model failure before any tool ran: a clear error, the cart is untouched, and a plain search is shown', async () => {
     const user = await person();
     await user.tool('add_to_cart', { dish_id: 'D9001' });
     model.play([new ModelError('status 500', { status: 500, retryable: true })]);
-    const answer = await user.say('add a paneer dosa');
+    const answer = await user.say('paneer dosa');
 
     expect(answer.status).toBe(200);
     expect(answer.of('error')[0]).toMatchObject({ code: 'MODEL_UNAVAILABLE', retryable: true });
-    expect(answer.of('done')[0]).toMatchObject({ reason: 'error', tool_calls: 0 });
+    expect(String(answer.of('error')[0]?.message)).toContain('a plain search for your words');
     expect(answer.of('cart').at(-1)?.cart).toMatchObject({ total: 90 });
     expect(answer.of('text')).toHaveLength(0);
+
+    // The person's own words went to the search tool as they are; the model was asked once.
+    expect(model.requests).toHaveLength(1);
+    expect(answer.of('tool_start')).toMatchObject([
+      { name: 'search_restaurants', arguments: { query: 'paneer dosa' } },
+    ]);
+    expect(answer.of('done')[0]).toMatchObject({ reason: 'error', tool_calls: 1 });
+    expect(JSON.stringify(answer.of('results')[0]?.data)).toContain('D9002');
+  });
+
+  it('the plain search keeps the profile and a limit said in the same message', async () => {
+    const user = await person({ diet: 'veg', city: 'Bengaluru', allergens: ['dairy'] });
+    model.play([new ModelError('status 429', { status: 429, retryable: true })]);
+    const answer = await user.say('dosa under ₹100');
+
+    expect(answer.of('tool_start')[0]).toMatchObject({
+      name: 'search_restaurants',
+      arguments: { query: 'dosa under ₹100', max_total: 100 },
+    });
+    const shown = JSON.stringify(answer.of('results')[0]?.data);
+    // The plain dosa is allowed and within the limit. The egg dosa breaks the diet, and the
+    // paneer dosa lists dairy: the server's rules hold with no model in the turn.
+    expect(shown).toContain('D9001');
+    expect(shown).not.toContain('D9004');
+    expect(shown).not.toContain('D9002');
+    // The search changed nothing.
+    expect((await user.tool('view_cart')).items).toEqual([]);
+  });
+
+  it('no plain search for a bare "yes", nor for a message too long to be a search', async () => {
+    const user = await person();
+    await user.tool('add_to_cart', { dish_id: 'D9001' });
+    model.play([new ModelError('status 500', { status: 500, retryable: true })]);
+    const yes = await user.say('yes');
+    expect(yes.of('tool_start')).toHaveLength(0);
+    expect(String(yes.of('error')[0]?.message)).not.toContain('plain search');
+
+    model.play([new ModelError('status 500', { status: 500, retryable: true })]);
+    const long = await user.say('dosa '.repeat(60));
+    expect(long.of('tool_start')).toHaveLength(0);
+    expect(long.of('error')[0]).toMatchObject({ code: 'MODEL_UNAVAILABLE' });
   });
 
   it('a model failure after a tool ran: the turn is not run again, and the cart is shown as it is', async () => {
@@ -691,6 +732,9 @@ describe('when something goes wrong', () => {
 
     expect(model.requests).toHaveLength(2);
     expect(answer.of('error')[0]?.code).toBe('MODEL_UNAVAILABLE');
+    // The model had already acted, so no search is run in its place.
+    expect(answer.of('tool_start').map((event) => event.name)).toEqual(['add_to_cart']);
+    expect(String(answer.of('error')[0]?.message)).not.toContain('plain search');
     // One dosa, not two: nothing was repeated.
     expect(answer.of('cart').at(-1)?.cart).toMatchObject({ total: 90 });
     expect(answer.types.at(-1)).toBe('done');

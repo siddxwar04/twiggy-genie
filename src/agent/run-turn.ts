@@ -214,6 +214,11 @@ function withLimit(call: ToolCall, limit: number | null): Record<string, unknown
 }
 
 const STOPPED_TEXT = 'I could not finish that. Your cart is shown as it is now.';
+const MODEL_OFF_TEXT = 'The assistant could not answer just now. Your cart is shown as it is now.';
+const MODEL_OFF_WITH_SEARCH_TEXT =
+  'The assistant could not answer just now, so this is a plain search for your words. You can add a dish, review your order and place it with the buttons.';
+/** The search tool takes up to 200 characters; a longer message is not a search. */
+const PLAIN_SEARCH_CHARS = 200;
 
 /**
  * The search arguments that can only come from something the customer asked for: what to
@@ -295,6 +300,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
   let dishesInCart: unknown[] = [];
   let searchedForSomething = false;
   let searchedWithNothing = false;
+  let resultsShown = 0;
   try {
     // A limit in this message is stored on the server first, by this code, whatever the model
     // goes on to do. `preview_order` is the tool that stores one without changing the cart;
@@ -430,6 +436,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
     } else if (call.name === 'preview_order') {
       pendingPreview = outcome.body;
     } else if (call.name === 'search_restaurants' || call.name === 'get_menu') {
+      resultsShown += 1;
       emit({
         type: 'results',
         tool: call.name,
@@ -449,6 +456,18 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
       emit({ type: 'order', order: pick(outcome.body, ORDER_FIELDS) });
     }
     return resultForModel(outcome.body);
+  };
+
+  /**
+   * What the person gets when the model cannot answer and has done nothing yet: their own
+   * words, sent as they are to the search tool. It is the same tool with the same token, so
+   * every rule holds, and no model is involved. They can go on with the buttons.
+   */
+  const searchWithTheirWords = async (): Promise<boolean> => {
+    const words = input.text.trim();
+    if (words.length > PLAIN_SEARCH_CHARS || isTypedConfirm(words)) return false;
+    await runTool({ id: 'plain-search', name: 'search_restaurants', arguments: { query: words } });
+    return resultsShown > 0;
   };
 
   while (steps < limits.maxSteps) {
@@ -481,10 +500,13 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
       const retryable = timedOut || !(error instanceof ModelError) || error.retryable;
       // The turn is not restarted: a tool may already have changed the cart, and running it
       // again could add the same dish twice. The cart is shown as it is and the person decides.
+      if (timedOut) return stopWith('timeout', 'TURN_TIMEOUT', STOPPED_TEXT, retryable);
+      // A model that fails before doing anything leaves the person with a plain search.
+      const searched = toolCalls === 0 && (await searchWithTheirWords());
       return stopWith(
-        timedOut ? 'timeout' : 'error',
-        timedOut ? 'TURN_TIMEOUT' : 'MODEL_UNAVAILABLE',
-        timedOut ? STOPPED_TEXT : 'The assistant could not answer just now. Your cart is shown as it is now.',
+        'error',
+        'MODEL_UNAVAILABLE',
+        searched ? MODEL_OFF_WITH_SEARCH_TEXT : MODEL_OFF_TEXT,
         retryable,
       );
     }
