@@ -26,7 +26,14 @@ import {
   withinStatedLimit,
 } from '../policy/budget.ts';
 import { etaMinutes } from '../policy/eta.ts';
-import { canCancel, type OrderSettings, scheduleOrder, statusAt, timelineAt } from '../policy/lifecycle.ts';
+import {
+  canCancel,
+  type OrderSettings,
+  type StageTimes,
+  scheduleOrder,
+  statusAt,
+  timelineAt,
+} from '../policy/lifecycle.ts';
 import type { ConstraintRequest } from '../policy/requested-constraints.ts';
 import { type Constraints, effectiveConstraints, orderBlockReasons } from '../policy/rules.ts';
 import { ALLERGENS } from '../policy/vocabulary.ts';
@@ -458,6 +465,21 @@ async function findOrder(db: Db, user: AuthUser, orderId: string, lock: boolean)
 
 export async function trackOrder(db: Db, user: AuthUser, orderId: string, settings: OrderSettings) {
   return orderView(db, await findOrder(db, user, orderId, false), settings.now());
+}
+
+/**
+ * The stage times of the caller's own order, as stored when it was placed; they never
+ * change afterwards. The order's view leaves out the stages still to come, and the live
+ * stream needs exactly those to know when to look again.
+ */
+export async function orderStageTimes(db: Db, user: AuthUser, orderId: string): Promise<StageTimes> {
+  const { placedAt, acceptedAt, preparingAt, outForDeliveryAt, deliveredAt } = await findOrder(
+    db,
+    user,
+    orderId,
+    false,
+  );
+  return { placedAt, acceptedAt, preparingAt, outForDeliveryAt, deliveredAt };
 }
 
 const ORDERS_LISTED = 50;

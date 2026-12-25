@@ -1,10 +1,11 @@
-import { ArrowUp, Mic, WifiOff } from 'lucide-react';
+import { ArrowUp, Mic, ReceiptText, WifiOff } from 'lucide-react';
 import {
   type FormEvent,
   type KeyboardEvent,
   type RefObject,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -61,24 +62,31 @@ export function Conversation({
   const follow = useRef(true);
   const count = useRef(0);
 
+  // What the person and Genie said. An order update is a note the page adds by itself: it
+  // does not take the log back from someone who has scrolled away, and it is nobody's turn.
+  const said = useMemo(
+    () => chat.messages.filter((message) => message.role !== 'order-update'),
+    [chat.messages],
+  );
+
   useLayoutEffect(() => {
     const element = log.current;
     if (!element) return;
-    if (chat.messages.length > count.current) follow.current = true;
-    count.current = chat.messages.length;
+    if (said.length > count.current) follow.current = true;
+    count.current = said.length;
     if (!follow.current) return;
     // A reply is read from its start: the log follows the newest content only until the
     // person's own message reaches the top, then stays there. A review card is the
     // exception, because it is what needs an answer.
     const bottom = element.scrollHeight - element.clientHeight;
     const question = element.querySelector<HTMLElement>('[data-last-question]');
-    const last = chat.messages.at(-1);
+    const last = said.at(-1);
     const hasReview = last?.role === 'genie' && last.reviewId !== null;
     element.scrollTop = question && !hasReview ? Math.min(bottom, question.offsetTop - 16) : bottom;
-  }, [chat.messages]);
+  }, [said]);
 
-  const lastId = chat.messages.at(-1)?.id;
-  const lastQuestionId = chat.messages.findLast((message) => message.role === 'user')?.id;
+  const lastId = said.at(-1)?.id;
+  const lastQuestionId = said.findLast((message) => message.role === 'user')?.id;
 
   return (
     <>
@@ -101,7 +109,7 @@ export function Conversation({
         }}
       >
         <div className="mx-auto flex min-h-full w-full max-w-[720px] flex-col gap-6 py-6">
-          {chat.messages.length === 0 ? (
+          {said.length === 0 && (
             <div className="my-auto animate-rise pb-8">
               <h2 className="font-display text-display font-semibold tracking-[-0.01em]">
                 What would you like to eat?
@@ -125,31 +133,32 @@ export function Conversation({
                 ))}
               </ul>
             </div>
-          ) : (
-            chat.messages.map((message) =>
-              message.role === 'user' ? (
-                <div
-                  key={message.id}
-                  data-last-question={message.id === lastQuestionId ? '' : undefined}
-                  className="flex animate-rise justify-end"
-                >
-                  <p className="max-w-[85%] whitespace-pre-wrap rounded-[10px] bg-sunken px-4 py-2.5 text-body [overflow-wrap:anywhere]">
-                    <span className="sr-only">You said: </span>
-                    {message.text}
-                  </p>
-                </div>
-              ) : (
-                <GenieReply
-                  key={message.id}
-                  message={message}
-                  order={order}
-                  profile={profile}
-                  isLast={message.id === lastId && !chat.busy}
-                  onRetry={chat.retry}
-                  onOpenMenu={onOpenMenu}
-                />
-              ),
-            )
+          )}
+          {chat.messages.map((message) =>
+            message.role === 'user' ? (
+              <div
+                key={message.id}
+                data-last-question={message.id === lastQuestionId ? '' : undefined}
+                className="flex animate-rise justify-end"
+              >
+                <p className="max-w-[85%] whitespace-pre-wrap rounded-[10px] bg-sunken px-4 py-2.5 text-body [overflow-wrap:anywhere]">
+                  <span className="sr-only">You said: </span>
+                  {message.text}
+                </p>
+              </div>
+            ) : message.role === 'order-update' ? (
+              <OrderUpdate key={message.id} text={message.text} />
+            ) : (
+              <GenieReply
+                key={message.id}
+                message={message}
+                order={order}
+                profile={profile}
+                isLast={message.id === lastId && !chat.busy}
+                onRetry={chat.retry}
+                onOpenMenu={onOpenMenu}
+              />
+            ),
           )}
         </div>
       </div>
@@ -164,6 +173,19 @@ export function Conversation({
         </p>
       )}
     </>
+  );
+}
+
+/**
+ * One line of news about the order being followed, in the place where it happened in the
+ * conversation. It carries the receipt mark of the order bar: the ticket has the details.
+ */
+function OrderUpdate({ text }: { text: string }) {
+  return (
+    <p className="flex animate-rise items-start gap-2 text-meta text-ink-2">
+      <ReceiptText size={16} className="mt-px shrink-0" aria-hidden="true" />
+      {text}
+    </p>
   );
 }
 

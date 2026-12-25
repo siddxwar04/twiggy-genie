@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   asWav,
   microphoneProblem,
@@ -22,6 +22,14 @@ import {
   stepText,
 } from '../web/src/lib/format.ts';
 import { guestCredentials } from '../web/src/lib/guest.ts';
+import {
+  createNewsFilter,
+  followOrder,
+  orderUpdateText,
+  retryDelayMs,
+  stagesSince,
+  takeOrderEvents,
+} from '../web/src/lib/order-stream.ts';
 import { alternativeLabel, withResults } from '../web/src/lib/results.ts';
 import { takeEvents } from '../web/src/lib/sse.ts';
 import type { Cart, Order, Profile, Review } from '../web/src/lib/types.ts';
@@ -474,5 +482,299 @@ describe('speaking a message instead of typing it', () => {
 
   it('offers no microphone where the browser cannot record', () => {
     expect(recordingType()).toBeNull();
+  });
+});
+
+describe('following an order on the live stream', () => {
+  const view = (status: Order['status'], reached: Order['status'][]): Order => ({
+    order_id: 'ord_1',
+    status,
+    total: 90,
+    // One minute apart from 1:00 pm Indian time, so each stage has its own time.
+    timeline: reached.map((stage, index) => ({
+      status: stage,
+      at: new Date(Date.UTC(2026, 11, 25, 7, 30 + index)).toISOString(),
+    })),
+  });
+  const statusEvent = (id: string, order: Order) =>
+    `id: ${id}\nevent: status\ndata: ${JSON.stringify({ id, order })}\n\n`;
+
+  it('reads a status event into its id and the order, across pieces of any size', () => {
+    const placed = view('PLACED', ['PLACED']);
+    const text = `: waiting\n\n${statusEvent('PLACED:27', placed)}`;
+    const first = takeOrderEvents(text.slice(0, 40));
+    expect(first.events).toEqual([]);
+    const second = takeOrderEvents(first.rest + text.slice(40));
+    expect(second.events).toEqual([{ type: 'status', id: 'PLACED:27', order: placed }]);
+    expect(second.rest).toBe('');
+  });
+
+  it('reads the server’s reason when it ends the stream, and leaves out what it does not know', () => {
+    const { events } = takeOrderEvents(
+      'event: error\ndata: {"code":"UNAUTHENTICATED","message":"A valid bearer token is required."}\n\n' +
+        'event: status\ndata: {"order":{"order_id":"ord_1","status":"PLACED"}}\n\n' +
+        'event: status\ndata: {"id":"x","order":{"status":"PLACED"}}\n\n' +
+        'event: surprise\ndata: {"id":"y"}\n\n',
+    );
+    // A status without an id, an order without its own id, and an unknown kind are not applied.
+    expect(events).toEqual([{ type: 'error', code: 'UNAUTHENTICATED' }]);
+  });
+
+  it('applies each id once: the first event after a reconnect is usually a repeat', () => {
+    const isNews = createNewsFilter();
+    expect(['PLACED:27', 'ACCEPTED:27', 'ACCEPTED:27', 'ACCEPTED:26', 'PLACED:27'].map(isNews)).toEqual([
+      true,
+      true,
+      false,
+      true,
+      false,
+    ]);
+    // Another order starts with nothing applied.
+    expect(createNewsFilter()('PLACED:27')).toBe(true);
+  });
+
+  it('tries again after 1 s, 2 s and 5 s, then every 10 s', () => {
+    expect([0, 1, 2, 3, 4, 50].map(retryDelayMs)).toEqual([1000, 2000, 5000, 10_000, 10_000, 10_000]);
+  });
+
+  it('finds the stages reached since the last view, oldest first', () => {
+    const placed = view('PLACED', ['PLACED']);
+    const accepted = view('ACCEPTED', ['PLACED', 'ACCEPTED']);
+    const onTheWay = view('OUT_FOR_DELIVERY', ['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY']);
+    expect(stagesSince(placed, accepted).map((stage) => stage.status)).toEqual(['ACCEPTED']);
+    // Two stages passed while the connection was down: both are told, in order.
+    expect(stagesSince(accepted, onTheWay).map((stage) => stage.status)).toEqual([
+      'PREPARING',
+      'OUT_FOR_DELIVERY',
+    ]);
+    expect(stagesSince(accepted, view('CANCELLED', ['PLACED', 'ACCEPTED', 'CANCELLED']))).toHaveLength(1);
+  });
+
+  it('has no news for the first sight of an order, an unchanged one, or a different one', () => {
+    const accepted = view('ACCEPTED', ['PLACED', 'ACCEPTED']);
+    // On page load the order arrives with stages already reached: none of them is announced.
+    expect(stagesSince(null, accepted)).toEqual([]);
+    expect(stagesSince(accepted, accepted)).toEqual([]);
+    expect(stagesSince(accepted, null)).toEqual([]);
+    expect(
+      stagesSince(accepted, { ...view('PREPARING', ['PLACED', 'PREPARING']), order_id: 'ord_2' }),
+    ).toEqual([]);
+    // An older answer that arrives late brings nothing new.
+    expect(stagesSince(accepted, view('PLACED', ['PLACED']))).toEqual([]);
+  });
+
+  it('words the conversation line from the server’s status and time, in Indian time', () => {
+    const accepted = view('ACCEPTED', ['PLACED', 'ACCEPTED']);
+    const [stage] = stagesSince(view('PLACED', ['PLACED']), accepted);
+    if (!stage) throw new Error('expected one new stage');
+    expect(orderUpdateText(stage)).toBe('Order update · Accepted by the restaurant · 1:01 pm');
+    expect(orderUpdateText({ status: 'CANCELLED', at: '2026-12-25T07:35:00.000Z' })).toBe(
+      'Order update · Cancelled · 1:05 pm',
+    );
+  });
+});
+
+describe('keeping the live order stream up', () => {
+  // Only the timers are replaced, so ten seconds of waiting pass at once; promises run as usual.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const order = (status: Order['status']): Order => ({ order_id: 'ord_1', status, total: 90 });
+  const statusEvent = (id: string, status: Order['status']) =>
+    `id: ${id}\nevent: status\ndata: ${JSON.stringify({ id, order: order(status) })}\n\n`;
+
+  /**
+   * A stand-in for the server, followed from the moment it is made. Every call to `open` is
+   * recorded with its time; `answer` decides what a call gets: a stream the test writes to,
+   * a status code, or no answer at all.
+   */
+  function standIn(answer: 'stream' | 'unreachable' | number = 'stream') {
+    const started = Date.now();
+    const openedAt: number[] = [];
+    let write: (text: string) => void = () => undefined;
+    let end: () => void = () => undefined;
+
+    const open = async (signal: AbortSignal): Promise<Response> => {
+      openedAt.push(Date.now() - started);
+      if (answer === 'unreachable') throw new TypeError('fetch failed');
+      if (answer !== 'stream') return new Response('{}', { status: answer });
+      const encoder = new TextEncoder();
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          write = (text) => controller.enqueue(encoder.encode(text));
+          end = () => controller.close();
+          // Like a real request: giving it up breaks the read that is waiting.
+          signal.addEventListener('abort', () => controller.error(new Error('given up')));
+        },
+      });
+      return new Response(body, { status: 200 });
+    };
+
+    const applied: string[] = [];
+    const behind: boolean[] = [];
+    const asked: number[] = [];
+    const follower = followOrder({
+      open,
+      onOrder: (news) => applied.push(news.status),
+      onBehind: (isBehind) => behind.push(isBehind),
+      ask: () => asked.push(Date.now() - started),
+    });
+    return {
+      follower,
+      openedAt,
+      applied,
+      behind,
+      asked,
+      answerWith: (next: typeof answer) => {
+        answer = next;
+      },
+      write: (text: string) => write(text),
+      end: () => end(),
+      /** Lets `ms` pass, running every timer and promise that comes due. */
+      wait: (ms: number) => vi.advanceTimersByTimeAsync(ms),
+    };
+  }
+
+  it('applies what the stream sends, and after a reconnect only what is new', async () => {
+    const server = standIn();
+    await server.wait(0);
+    server.write(`: waiting\n\n${statusEvent('PLACED:27', 'PLACED')}`);
+    await server.wait(0);
+    expect(server.applied).toEqual(['PLACED']);
+
+    // The server ends the stream although the order is still on its way.
+    server.end();
+    await server.wait(999);
+    expect(server.openedAt).toEqual([0]);
+    await server.wait(1);
+    expect(server.openedAt).toEqual([0, 1000]);
+
+    server.write(statusEvent('PLACED:27', 'PLACED') + statusEvent('ACCEPTED:27', 'ACCEPTED'));
+    await server.wait(0);
+    expect(server.applied).toEqual(['PLACED', 'ACCEPTED']);
+    // It was back within ten seconds: the ticket never had to say it was behind.
+    expect(server.behind).not.toContain(true);
+    expect(server.asked).toEqual([]);
+    server.follower.stop();
+  });
+
+  it('tries again after 1 s, 2 s, 5 s and then every 10 s; after 10 s down it asks the ordinary way', async () => {
+    const server = standIn('unreachable');
+    await server.wait(40_000);
+    expect(server.openedAt).toEqual([0, 1000, 3000, 8000, 18_000, 28_000, 38_000]);
+    // Behind from ten seconds after the first failure, and one ordinary request every ten seconds.
+    expect(server.behind).toEqual([true]);
+    expect(server.asked).toEqual([10_000, 20_000, 30_000, 40_000]);
+
+    // The stream comes back: the note goes, the ordinary requests stop, the count starts again.
+    server.answerWith('stream');
+    await server.wait(8000);
+    expect(server.openedAt.at(-1)).toBe(48_000);
+    server.write(statusEvent('PREPARING:12', 'PREPARING'));
+    await server.wait(0);
+    expect(server.behind).toEqual([true, false]);
+    expect(server.applied).toEqual(['PREPARING']);
+    await server.wait(30_000);
+    expect(server.asked).toHaveLength(4);
+
+    server.end();
+    await server.wait(1000);
+    expect(server.openedAt.at(-1)).toBe(48_000 + 30_000 + 1000);
+    server.follower.stop();
+  });
+
+  it('a refusal that is not about the person, such as too many open streams, is tried again too', async () => {
+    const server = standIn(429);
+    await server.wait(3000);
+    expect(server.openedAt).toEqual([0, 1000, 3000]);
+    server.follower.stop();
+  });
+
+  it('connects at once when the browser is back online, and leaves an open connection alone', async () => {
+    const server = standIn('unreachable');
+    await server.wait(20_000);
+    expect(server.openedAt).toEqual([0, 1000, 3000, 8000, 18_000]);
+
+    server.answerWith('stream');
+    server.follower.retryNow();
+    await server.wait(0);
+    expect(server.openedAt.at(-1)).toBe(20_000);
+    // The try that was waiting for 28 s is dropped; a second "online" opens nothing more.
+    server.follower.retryNow();
+    await server.wait(30_000);
+    expect(server.openedAt).toHaveLength(6);
+    server.follower.stop();
+  });
+
+  it('gives up a connection that has gone silent, and opens a new one', async () => {
+    const server = standIn();
+    await server.wait(0);
+    server.write(statusEvent('PLACED:27', 'PLACED'));
+    await server.wait(30_000);
+    // A keep-alive comment is enough to show the connection is alive.
+    server.write(': waiting\n\n');
+    await server.wait(39_999);
+    expect(server.openedAt).toEqual([0]);
+    await server.wait(1 + 1000);
+    expect(server.openedAt).toEqual([0, 71_000]);
+    server.follower.stop();
+  });
+
+  it('stops for good when the order is finished', async () => {
+    const server = standIn();
+    await server.wait(0);
+    server.write(
+      statusEvent('OUT_FOR_DELIVERY:1', 'OUT_FOR_DELIVERY') + statusEvent('DELIVERED:0', 'DELIVERED'),
+    );
+    server.end();
+    await server.wait(60_000);
+    expect(server.applied).toEqual(['OUT_FOR_DELIVERY', 'DELIVERED']);
+    expect(server.openedAt).toEqual([0]);
+    server.follower.retryNow();
+    await server.wait(60_000);
+    expect(server.openedAt).toEqual([0]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops when the token is refused, and makes the one ordinary request that signs the person out', async () => {
+    const refusedAtOnce = standIn(401);
+    await refusedAtOnce.wait(60_000);
+    expect(refusedAtOnce.openedAt).toEqual([0]);
+    expect(refusedAtOnce.asked).toEqual([0]);
+
+    // The same when the server says so in the middle of a stream.
+    const refusedLater = standIn();
+    await refusedLater.wait(0);
+    refusedLater.write(statusEvent('PLACED:27', 'PLACED'));
+    await refusedLater.wait(5000);
+    refusedLater.write('event: error\ndata: {"code":"UNAUTHENTICATED","message":"x","retryable":false}\n\n');
+    refusedLater.end();
+    await refusedLater.wait(60_000);
+    expect(refusedLater.openedAt).toEqual([0]);
+    expect(refusedLater.asked).toEqual([5000]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops without asking again when the server has no such order for this person', async () => {
+    const server = standIn(404);
+    await server.wait(60_000);
+    expect(server.openedAt).toEqual([0]);
+    expect(server.asked).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('leaves nothing running after stop', async () => {
+    const server = standIn('unreachable');
+    await server.wait(12_000);
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    server.follower.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    await server.wait(60_000);
+    expect(server.openedAt).toEqual([0, 1000, 3000, 8000]);
+    expect(server.asked).toEqual([10_000]);
   });
 });

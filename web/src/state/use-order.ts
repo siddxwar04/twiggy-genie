@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 
-import { ApiError, api } from '../lib/api.ts';
+import { ApiError, api, openOrderEvents } from '../lib/api.ts';
 import { type OrderRule, orderRuleName, orderRulePath, plural, rupees, STATUS_LABEL } from '../lib/format.ts';
+import { followOrder } from '../lib/order-stream.ts';
 import type { Cart, Order, Review } from '../lib/types.ts';
 import { INITIAL_ORDER_STATE, isActive, orderReducer, quantityOf } from './order-state.ts';
 
@@ -9,7 +10,6 @@ import { INITIAL_ORDER_STATE, isActive, orderReducer, quantityOf } from './order
 // hands over what its events carry. Both end in the same reducer, so the ticket looks the
 // same whichever way a change was made.
 
-const POLL_MS = 5000;
 const UNDO_MS = 6000;
 const SECOND_LOOK_MS = 2500;
 
@@ -37,6 +37,8 @@ function cartSummary(cart: Cart): string {
  */
 type Arrival = 'placed' | 'shown' | 'updated';
 const ARRIVAL = { placed: 'order-placed', shown: 'order-shown', updated: 'order-updated' } as const;
+
+type Timer = ReturnType<typeof setTimeout> | undefined;
 
 export function useOrder(announce: (text: string) => void, alert: (text: string) => void) {
   const [state, dispatch] = useReducer(orderReducer, INITIAL_ORDER_STATE);
@@ -83,10 +85,14 @@ export function useOrder(announce: (text: string) => void, alert: (text: string)
   }, [refreshCart, trackOrder]);
 
   /** The same, and once more a little later: the server may still be finishing the request. */
+  const secondLook = useRef<Timer>(undefined);
   const resyncSoon = useCallback(() => {
     void resync();
-    setTimeout(() => void resync(), SECOND_LOOK_MS);
+    clearTimeout(secondLook.current);
+    secondLook.current = setTimeout(() => void resync(), SECOND_LOOK_MS);
   }, [resync]);
+  // A second look still waiting when the person signs out or leaves is dropped.
+  useEffect(() => () => clearTimeout(secondLook.current), []);
 
   // On arrival, and whenever the connection comes back.
   useEffect(() => {
@@ -96,14 +102,27 @@ export function useOrder(announce: (text: string) => void, alert: (text: string)
     return () => window.removeEventListener('online', onOnline);
   }, [resync]);
 
-  // An order on its way is asked about every few seconds; the status is the server's.
+  // An order on its way is followed on the server's event stream: the server sends each
+  // change of status as it happens, and the ticket shows what it sent.
   const orderId = state.order?.order_id;
   const following = isActive(state.order);
   const lastStatus = useRef<string | null>(null);
+  /** True while the stream has been down for a while and the status may be a little old. */
+  const [trackingBehind, setTrackingBehind] = useState(false);
   useEffect(() => {
     if (!orderId || !following) return;
-    const timer = setInterval(() => void trackOrder(orderId, 'updated'), POLL_MS);
-    return () => clearInterval(timer);
+    const follower = followOrder({
+      open: (signal) => openOrderEvents(orderId, signal),
+      onOrder: (order) => dispatch({ type: 'order-updated', order }),
+      onBehind: setTrackingBehind,
+      ask: () => void trackOrder(orderId, 'updated'),
+    });
+    window.addEventListener('online', follower.retryNow);
+    return () => {
+      window.removeEventListener('online', follower.retryNow);
+      follower.stop();
+      setTrackingBehind(false);
+    };
   }, [orderId, following, trackOrder]);
   useEffect(() => {
     const status = state.order?.status ?? null;
@@ -312,6 +331,7 @@ export function useOrder(announce: (text: string) => void, alert: (text: string)
 
   return {
     state,
+    trackingBehind,
     refreshCart,
     resync,
     resyncSoon,

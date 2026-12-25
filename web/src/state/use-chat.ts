@@ -1,8 +1,9 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { ApiError, streamChat } from '../lib/api.ts';
+import { orderUpdateText, stagesSince } from '../lib/order-stream.ts';
 import { withResults } from '../lib/results.ts';
-import type { ChatEvent, ChatMessage, Review } from '../lib/types.ts';
+import type { ChatEvent, ChatMessage, Order, Review } from '../lib/types.ts';
 import type { OrderApi } from './use-order.ts';
 
 // The conversation. One message goes out; the answer comes back as a stream of events and
@@ -24,13 +25,40 @@ export function useChat(order: OrderApi, announce: (text: string) => void) {
   const shown = useRef<ChatMessage[]>([]);
   shown.current = messages;
 
-  /** Changes the reply that is being written (always the last message). */
+  /**
+   * Changes the reply that is being written: the newest one from Genie. It is usually the
+   * last message, but an order update may have been added below it in the meantime.
+   */
   const patchReply = useCallback((change: (reply: GenieMessage) => GenieMessage) => {
     setMessages((all) => {
-      const last = all.at(-1);
-      return last?.role === 'genie' ? [...all.slice(0, -1), change(last)] : all;
+      const index = all.findLastIndex((message) => message.role === 'genie');
+      const reply = all[index];
+      return reply?.role === 'genie' ? all.with(index, change(reply)) : all;
     });
   }, []);
+
+  // When the order on screen reaches a new stage, the conversation gets one line saying so.
+  // The line is the server's status and time. Screen readers already hear the change from
+  // the order ticket's announcement, and the log is not a live region, so it is said once.
+  const followed = useRef<Order | null>(order.state.order);
+  const told = useRef(new Set<string>());
+  useEffect(() => {
+    const before = followed.current;
+    const after = order.state.order;
+    followed.current = after;
+    if (!after) return;
+    // Once per stage of an order, even if an older answer arrives late and the stage is seen twice.
+    const key = (status: string) => `${after.order_id} ${status}`;
+    const fresh = stagesSince(before, after).filter((stage) => !told.current.has(key(stage.status)));
+    if (fresh.length === 0) return;
+    for (const stage of fresh) told.current.add(key(stage.status));
+    setMessages((all) => [
+      ...all,
+      ...fresh.map(
+        (stage): ChatMessage => ({ id: newId(), role: 'order-update', text: orderUpdateText(stage) }),
+      ),
+    ]);
+  }, [order.state.order]);
 
   const send = useCallback(
     /** `mayConfirm` is false when a message is sent again and the review it was typed for is gone. */
@@ -41,7 +69,8 @@ export function useChat(order: OrderApi, announce: (text: string) => void) {
       const review = mayConfirm ? order.state.review : null;
 
       const history = shown.current
-        .filter((turn) => turn.text.trim() !== '')
+        // Only what the person and Genie said: an order update is the page's own note.
+        .filter((turn) => turn.role !== 'order-update' && turn.text.trim() !== '')
         .slice(-TURNS_SENT)
         .map((turn) => ({
           role: turn.role === 'user' ? 'user' : 'assistant',

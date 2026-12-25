@@ -17,6 +17,7 @@ import { type AuthLimits, createAuthLimits } from './auth-limits.ts';
 import { chatRoutes } from './chat-routes.ts';
 import { commerceRoutes } from './commerce-routes.ts';
 import { parseLooseBody } from './loose-body.ts';
+import { orderEventsRoutes } from './order-events-routes.ts';
 import { voiceRoutes } from './voice-routes.ts';
 
 export interface AppDeps {
@@ -132,6 +133,7 @@ export function createApp(deps: AppDeps): { app: Express; close(): Promise<void>
     accountRoutes(database.db, { limits: deps.authLimits ?? createAuthLimits(), now: settings.now }),
   );
   app.use('/api', commerceRoutes(database.db, settings, logger));
+  app.use('/api', orderEventsRoutes({ db: database.db, settings, logger }));
   // The chat reaches the shop through `mcp`, the same entry function that serves POST /mcp.
   app.use(
     '/api',

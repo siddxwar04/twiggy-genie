@@ -91,6 +91,19 @@ export async function transcribe(recording: Blob, signal?: AbortSignal): Promise
   return typeof body.text === 'string' ? body.text : '';
 }
 
+/**
+ * Opens the event stream of one order. The response is returned as it is: the follower in
+ * order-stream.ts reads the events and decides what a refusal means (retry, stop, signed out).
+ * Read with `fetch`, like the chat's stream: the browser's EventSource cannot send the
+ * Authorization header, and the token must never be put in an address instead.
+ */
+export function openOrderEvents(orderId: string, signal: AbortSignal): Promise<Response> {
+  return fetch(`/api/orders/${encodeURIComponent(orderId)}/events`, {
+    headers: token ? { authorization: `Bearer ${token}` } : {},
+    signal,
+  });
+}
+
 /** Sends one chat message and calls `onEvent` for each event of the answer as it arrives. */
 export async function streamChat(
   body: unknown,

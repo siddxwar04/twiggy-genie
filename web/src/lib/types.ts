@@ -157,7 +157,9 @@ export type ChatMessage =
       error: { code: string; message: string; retryable: boolean } | null;
       state: 'working' | 'done' | 'stopped';
       startedAt: number;
-    };
+    }
+  /** News from the server about the order being followed. Nobody said it, so it is not sent to the model. */
+  | { id: string; role: 'order-update'; text: string };
 
 /** The events of POST /api/chat, in the order the server sends them. */
 export type ChatEvent =

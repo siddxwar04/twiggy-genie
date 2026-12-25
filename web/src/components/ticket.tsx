@@ -15,7 +15,7 @@ import type { Cart, Order, OrderStatus, Profile } from '../lib/types.ts';
 import { isActive, type OrderState, rulesInForce } from '../state/order-state.ts';
 import type { OrderApi } from '../state/use-order.ts';
 import { ReviewActions } from './review.tsx';
-import { Leader, Notice, Stepper } from './ui.tsx';
+import { Leader, Notice, Spinner, Stepper } from './ui.tsx';
 
 // The order ticket: the record of what is in the order, what it costs and whether anything
 // has really been placed. The conversation explains; the ticket is what counts.
@@ -398,6 +398,14 @@ function PlacedOrder({ placed, order }: { placed: Order; order: OrderApi }) {
           <span className="price text-title">{rupees(placed.total)}</span>
         </p>
       </div>
+
+      {/* The live connection has been down for a while: say so instead of showing old news as new. */}
+      {order.trackingBehind && isActive(placed) && (
+        <p className="-mb-2 flex items-center gap-2 text-meta text-ink-2" role="status">
+          <Spinner />
+          Reconnecting… the status below may be a moment old.
+        </p>
+      )}
 
       {cancelled ? (
         <Notice
