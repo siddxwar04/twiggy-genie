@@ -37,7 +37,7 @@ const STARTERS = [
 ];
 
 function profileSentence(profile: Profile): string {
-  const parts = [DIET_LABEL[profile.diet].toLowerCase()];
+  const parts = [profile.diet === 'nonveg' ? 'no diet limit' : DIET_LABEL[profile.diet].toLowerCase()];
   for (const allergen of profile.allergens) parts.push(`no listed ${allergenName(allergen)}`);
   if (profile.budget !== null) parts.push(`usually up to ${rupees(profile.budget)}`);
   return parts.join(', ');

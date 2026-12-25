@@ -27,7 +27,8 @@ export function ReviewChecks({ review }: { review: Review }) {
   const { checks } = review;
   return (
     <ul className="flex flex-col gap-1.5">
-      {checks.diet_ok && <CheckRow tone="pass" text={DIET_LABEL[checks.diet]} />}
+      {/* A non-vegetarian profile has no diet rule, so there was nothing to check. */}
+      {checks.diet_ok && checks.diet !== 'nonveg' && <CheckRow tone="pass" text={DIET_LABEL[checks.diet]} />}
       {checks.no_listed_allergen_conflict &&
         checks.avoided_allergens.map((allergen) => (
           <CheckRow key={allergen} tone="pass" text={`No listed ${allergenName(allergen)}`} />

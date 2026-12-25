@@ -60,6 +60,17 @@ export const DIET_LABEL: Record<Diet, string> = {
   nonveg: 'Non-vegetarian',
 };
 
+/**
+ * The diet as a rule for an order. A non-vegetarian profile limits nothing, and saying
+ * "non-vegetarian dishes only" of it would be wrong: it may order any dish.
+ */
+export const DIET_RULE: Record<Diet, string> = {
+  veg: 'Vegetarian dishes only',
+  jain: 'Jain-friendly vegetarian dishes only',
+  eggetarian: 'Vegetarian and egg dishes only',
+  nonveg: 'No diet limit: any dish',
+};
+
 export const DIET_SHORT: Record<Diet, string> = {
   veg: 'Veg',
   jain: 'Jain',

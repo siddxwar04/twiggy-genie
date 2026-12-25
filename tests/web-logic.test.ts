@@ -14,6 +14,7 @@ import {
   allergenLine,
   blockedText,
   clockTime,
+  DIET_RULE,
   orderBarLine,
   rupees,
   stepText,
@@ -303,6 +304,15 @@ describe('what the order ticket shows', () => {
     expect(isActive({ ...placed, status: 'OUT_FOR_DELIVERY' })).toBe(true);
     expect(isActive({ ...placed, status: 'DELIVERED' })).toBe(false);
     expect(isActive({ ...placed, status: 'CANCELLED' })).toBe(false);
+  });
+});
+
+describe('wording the diet as a rule', () => {
+  it('never says "only" of a profile that may order anything', () => {
+    expect(DIET_RULE.veg).toBe('Vegetarian dishes only');
+    expect(DIET_RULE.eggetarian).toBe('Vegetarian and egg dishes only');
+    expect(DIET_RULE.jain).toContain('Jain-friendly');
+    expect(DIET_RULE.nonveg).not.toMatch(/only/i);
   });
 });
 

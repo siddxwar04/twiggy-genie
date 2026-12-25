@@ -5,7 +5,7 @@ import {
   ALLERGEN_NOTE,
   allergenName,
   clockTime,
-  DIET_LABEL,
+  DIET_RULE,
   orderBarLine,
   plural,
   rupees,
@@ -204,7 +204,7 @@ function Rules({ cart, profile, order }: { cart: Cart; profile: Profile; order: 
       <ul className="flex flex-col gap-1.5 text-meta">
         <li className="flex items-start gap-2">
           <Lock size={16} className="mt-px shrink-0 text-ink-3" aria-hidden="true" />
-          {DIET_LABEL[diet]} dishes only
+          {DIET_RULE[diet]}
         </li>
         {avoided.map((allergen) => (
           <li key={allergen} className="flex items-start gap-2">
