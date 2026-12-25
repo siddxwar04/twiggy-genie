@@ -64,6 +64,14 @@ export interface RunMeta {
   run: number;
   ofRuns: number;
   datasetSha256: string;
+  /** Cases whose first playing the model provider refused, and which were played once more. */
+  playedAgain?: PlayedAgain[];
+}
+
+/** A case that was played a second time, with the HTTP statuses the provider gave the first time. */
+export interface PlayedAgain {
+  id: string;
+  statuses: (number | null)[];
 }
 
 export interface Summary {
@@ -246,11 +254,23 @@ export function toMarkdown(report: RunReport): string {
     "The request texts of the dataset cases are in the dataset (`intents.json`) and are not copied here. In the assistant's replies, restaurant and dish names from the dataset are replaced by [restaurant] and [dish].",
   );
   out.push('');
+  out.push(
+    'When the model provider refuses a request (a rate limit, an overloaded model), the turn ends with "the assistant could not answer" and the case says nothing about the assistant. Such a case is played once more after a minute, on a new account, and the second playing is the one judged. The table below counts these cases and gives the HTTP status the provider answered with the first time. A case refused both times is counted as failed (agent_error). Tokens of a first playing are not counted.',
+  );
+  out.push('');
   out.push('## Result');
   out.push('');
   out.push('| Measure | Value |');
   out.push('|---|---|');
   out.push(`| Cases run | ${summary.cases} |`);
+  const again = meta.playedAgain ?? [];
+  out.push(
+    `| Played again after the model provider refused a request | ${again.length}${
+      again.length
+        ? ` (${again.map((one) => `${one.id}: ${one.statuses.length ? one.statuses.map((status) => status ?? 'no answer').join(', ') : 'status not known'}`).join('; ')})`
+        : ''
+    } |`,
+  );
   out.push(`| Passed | ${summary.passed} |`);
   out.push(
     `| Failed | ${summary.failed}${

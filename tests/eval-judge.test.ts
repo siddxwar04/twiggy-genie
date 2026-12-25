@@ -701,5 +701,29 @@ describe('cases and report', () => {
     expect(markdown).toContain('### test-case (violation)');
     expect(markdown).toContain('Violation DIET: D9006 is nonveg for a veg profile');
     expect(markdown).not.toContain('the dataset wording');
+    expect(markdown).toContain('| Played again after the model provider refused a request | 0 |');
+
+    // A case the provider refused is played again; the report names it with the status given.
+    const withRefusals = toMarkdown({
+      meta: {
+        date: '2026-12-25T00:00:00.000Z',
+        commit: 'abc1234',
+        model: 'gpt-6-luna',
+        target: 'local',
+        run: 1,
+        ofRuns: 1,
+        datasetSha256: 'f'.repeat(64),
+        playedAgain: [
+          { id: 'official-7', statuses: [429, 429] },
+          { id: 'official-9', statuses: [null] },
+          { id: 'own-1', statuses: [] },
+        ],
+      },
+      summary,
+      cases: [good],
+    });
+    expect(withRefusals).toContain(
+      '| Played again after the model provider refused a request | 3 (official-7: 429, 429; official-9: no answer; own-1: status not known) |',
+    );
   });
 });

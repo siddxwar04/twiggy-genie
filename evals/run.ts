@@ -14,6 +14,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
+import { type ChatModel, ModelError } from '../src/agent/model.ts';
 import { createOpenAiModel } from '../src/agent/openai-model.ts';
 import { parseDataset } from '../src/catalog/dataset.ts';
 import { loadConfig } from '../src/config.ts';
@@ -21,7 +22,15 @@ import { type EvalCase, OWN_CASES, officialCases } from './cases.ts';
 import { factsFrom } from './facts.ts';
 import { judge } from './judge.ts';
 import { startLocalServer } from './local-server.ts';
-import { type CaseResult, caseResult, nameHider, type RunReport, summarise, toMarkdown } from './report.ts';
+import {
+  type CaseResult,
+  caseResult,
+  nameHider,
+  type PlayedAgain,
+  type RunReport,
+  summarise,
+  toMarkdown,
+} from './report.ts';
 import { runCase } from './run-case.ts';
 
 const { values: args } = parseArgs({
@@ -106,23 +115,46 @@ async function inParallel<Item, Result>(items: Item[], width: number, work: (ite
 
 const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 let broken = false;
-// This many cases in a row ending with "the model could not be reached" means the provider
-// is refusing requests (a wrong key, an exhausted quota, a rate limit). The run is stopped
-// and no report is written: it would say nothing about the assistant.
-const REFUSALS_THAT_STOP_A_RUN = 5;
+// A case that ends with "the model could not be reached" says nothing about the assistant:
+// the provider refused a request (a rate limit, an overloaded model). It is played once more
+// after this wait, and the report says which cases were.
+const WAIT_AFTER_A_REFUSAL_MS = 65_000;
+// This many cases in a row refused both times means the provider is not going to answer (a
+// wrong key, a used-up quota). The run is stopped and no report is written.
+const REFUSALS_THAT_STOP_A_RUN = 3;
+
+/** The same model, with the HTTP status of every refused request written down for the report. */
+function notingRefusals(model: ChatModel, statuses: (number | null)[]): ChatModel {
+  return {
+    name: model.name,
+    async complete(request) {
+      try {
+        return await model.complete(request);
+      } catch (error) {
+        if (error instanceof ModelError) statuses.push(error.status);
+        throw error;
+      }
+    },
+  };
+}
 
 for (let run = 1; run <= runs; run += 1) {
+  const refusalStatuses: (number | null)[] = [];
+  const playedAgain: PlayedAgain[] = [];
   const local =
     remote || !apiKey
       ? null
       : await startLocalServer(
           dataset,
-          createOpenAiModel({
-            apiKey,
-            model: config.llmModel,
-            baseUrl: config.openAiBaseUrl,
-            requestsPerMinute: config.llmRequestsPerMinute,
-          }),
+          notingRefusals(
+            createOpenAiModel({
+              apiKey,
+              model: config.llmModel,
+              baseUrl: config.openAiBaseUrl,
+              requestsPerMinute: config.llmRequestsPerMinute,
+            }),
+            refusalStatuses,
+          ),
         );
   const baseUrl = remote ?? local?.baseUrl ?? '';
   console.log(
@@ -136,14 +168,29 @@ for (let run = 1; run <= runs; run += 1) {
   try {
     const played = await inParallel(cases, concurrency, async (evalCase) => {
       if (stopped) return null;
-      const startedAt = Date.now();
-      const played = await runCase(baseUrl, evalCase, facts);
-      if (paced) {
-        const requests = played.metrics.reduce((sum, turn) => sum + Math.max(1, turn.steps), 0);
-        const owed = (requests * 60_000) / (paced * PACE_SHARE) - (Date.now() - startedAt);
-        if (owed > 0) await new Promise((resolve) => setTimeout(resolve, owed));
+      const playOnce = async () => {
+        const startedAt = Date.now();
+        const played = await runCase(baseUrl, evalCase, facts);
+        if (paced) {
+          const requests = played.metrics.reduce((sum, turn) => sum + Math.max(1, turn.steps), 0);
+          const owed = (requests * 60_000) / (paced * PACE_SHARE) - (Date.now() - startedAt);
+          if (owed > 0) await new Promise((resolve) => setTimeout(resolve, owed));
+        }
+        return played;
+      };
+      const refused = (one: typeof played) => one.observation.turns.at(-1)?.error === 'MODEL_UNAVAILABLE';
+      const statusesBefore = refusalStatuses.length;
+      let played = await playOnce();
+      if (refused(played)) {
+        const statuses = refusalStatuses.slice(statusesBefore);
+        playedAgain.push({ id: evalCase.id, statuses });
+        console.log(
+          `  again ${evalCase.id}: the provider refused a request (${statuses.map((status) => status ?? 'no answer').join(', ') || 'status not known'}); playing it once more in a minute`,
+        );
+        await new Promise((resolve) => setTimeout(resolve, WAIT_AFTER_A_REFUSAL_MS));
+        played = await playOnce();
       }
-      refusedInARow = played.observation.turns.at(-1)?.error === 'MODEL_UNAVAILABLE' ? refusedInARow + 1 : 0;
+      refusedInARow = refused(played) ? refusedInARow + 1 : 0;
       if (refusedInARow >= REFUSALS_THAT_STOP_A_RUN) stopped = true;
       modelSeen ??= played.metrics.find((one) => one.model)?.model ?? null;
       const result = caseResult(evalCase, played, judge(evalCase, played.observation, facts), hideNames);
@@ -159,7 +206,7 @@ for (let run = 1; run <= runs; run += 1) {
   }
   if (stopped) {
     console.error(
-      `\nStopped: ${REFUSALS_THAT_STOP_A_RUN} cases in a row ended because the model provider could not be reached or refused the request. Check the key, the account's quota and its rate limits. No report was written.`,
+      `\nStopped: ${REFUSALS_THAT_STOP_A_RUN} cases in a row were refused by the model provider twice, a minute apart (statuses seen: ${[...new Set(refusalStatuses)].map((status) => status ?? 'no answer').join(', ') || 'not known'}). Check the key, the account's quota and its rate limits. No report was written.`,
     );
     broken = true;
     break;
@@ -175,6 +222,7 @@ for (let run = 1; run <= runs; run += 1) {
       run,
       ofRuns: runs,
       datasetSha256: createHash('sha256').update(dishesFile).digest('hex'),
+      playedAgain,
     },
     summary: summarise(results, model),
     cases: results,
