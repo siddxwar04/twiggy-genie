@@ -6,12 +6,23 @@ import type { CaseRun } from './run-case.ts';
 // (Markdown). Every number in the report is computed here from the cases; nothing is typed in.
 
 /** US dollars per million tokens, as read on the provider's price page on the date given. */
-export const PRICES: Record<string, { input: number; output: number; source: string; readOn: string }> = {
+export const PRICES: Record<
+  string,
+  { input: number; output: number; source: string; readOn: string; note?: string }
+> = {
   'gpt-6-luna': {
     input: 0.1,
     output: 0.5,
     source: 'https://developers.openai.com/api/docs/pricing',
     readOn: '2026-12-22',
+  },
+  'gemini-3.5-flash-lite': {
+    input: 0.3,
+    output: 2.5,
+    source: 'https://ai.google.dev/gemini-api/docs/pricing',
+    readOn: '2026-12-25',
+    // The same page lists a free tier ("Free of charge"), with requests-per-minute limits.
+    note: 'this is the paid-tier price of the tokens used; a run on the free tier is not charged',
   },
 };
 
@@ -271,7 +282,7 @@ export function toMarkdown(report: RunReport): string {
   );
   out.push(`| Tokens | ${summary.tokens.input} in, ${summary.tokens.output} out |`);
   out.push(
-    `| Cost | ${summary.costUsd === null ? 'not computed: no price recorded for this model' : `$${summary.costUsd.toFixed(4)} at $${price?.input} / $${price?.output} per million tokens (${price?.source}, read ${price?.readOn}; no cached-input discount applied)`} |`,
+    `| Cost | ${summary.costUsd === null ? 'not computed: no price recorded for this model' : `$${summary.costUsd.toFixed(4)} at $${price?.input} / $${price?.output} per million tokens (${price?.source}, read ${price?.readOn}; no cached-input discount applied${price?.note ? `; ${price.note}` : ''})`} |`,
   );
   out.push('');
   out.push('## Cases');

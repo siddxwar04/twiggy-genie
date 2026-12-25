@@ -680,6 +680,8 @@ describe('cases and report', () => {
     // 2,000 input tokens at $0.10 and 200 output tokens at $0.50 per million.
     expect(summary.costUsd).toBe(0.0003);
     expect(summarise([good], 'some-other-model').costUsd).toBeNull();
+    // A second provider's price is recorded too; a model without one is never given a guess.
+    expect(summarise([good], 'gemini-3.5-flash-lite').costUsd).toBeGreaterThan(0);
 
     const markdown = toMarkdown({
       meta: {
