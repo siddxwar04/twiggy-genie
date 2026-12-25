@@ -67,11 +67,11 @@ const ONE_MINUTE_MS = 60_000;
 /**
  * Keeps the requests of this process within `perMinute` in any one minute. The returned
  * function waits until there is room and then counts the request; it answers false when the
- * turn was stopped while waiting.
+ * turn was stopped while waiting, or when the wait would be longer than `longestWaitMs`.
  */
 function requestPacer(perMinute: number, now: () => number) {
   const sentAt: number[] = [];
-  return async (signal: AbortSignal | undefined): Promise<boolean> => {
+  return async (signal: AbortSignal | undefined, longestWaitMs = ONE_MINUTE_MS): Promise<boolean> => {
     for (;;) {
       const time = now();
       while (sentAt.length > 0 && time - (sentAt[0] as number) >= ONE_MINUTE_MS) sentAt.shift();
@@ -80,7 +80,8 @@ function requestPacer(perMinute: number, now: () => number) {
         return true;
       }
       // Room appears when the oldest counted request is a minute old.
-      if (!(await pause(ONE_MINUTE_MS - (time - (sentAt[0] as number)) + 50, signal))) return false;
+      const wait = ONE_MINUTE_MS - (time - (sentAt[0] as number)) + 50;
+      if (wait > longestWaitMs || !(await pause(wait, signal))) return false;
     }
   };
 }
@@ -185,9 +186,17 @@ export function createOpenAiModel(options: OpenAiModelOptions): ChatModel {
       const shortWait = options.retryWaitMs ?? RETRY_WAIT_MS;
 
       let response: Response | null = null;
+      // The status of a refused first try, kept so that it is not lost if the second try is not made.
+      let refusedWith: number | null = null;
       for (const lastTry of [false, true]) {
-        if (room && !(await room(request.signal))) {
-          throw new ModelError('The model provider could not be reached.', { retryable: true });
+        // The second try is only worth a short wait for room: after a long one the turn is over anyway.
+        if (room && !(await room(request.signal, lastTry ? LONGEST_WAIT_HONOURED_MS : undefined))) {
+          throw refusedWith === null
+            ? new ModelError('The model provider could not be reached.', { retryable: true })
+            : new ModelError(`The model provider answered with status ${refusedWith}.`, {
+                status: refusedWith,
+                retryable: true,
+              });
         }
         try {
           response = await ask();
@@ -202,6 +211,7 @@ export function createOpenAiModel(options: OpenAiModelOptions): ChatModel {
         await response.body?.cancel().catch(() => undefined);
         // 429 is a rate limit or an exhausted quota; 5xx is the provider's own trouble.
         const passing = response.status === 429 || response.status >= 500;
+        refusedWith = response.status;
         const wait = askedWaitMs(response) ?? shortWait;
         if (!lastTry && passing && wait <= LONGEST_WAIT_HONOURED_MS && (await pause(wait, request.signal))) {
           continue;

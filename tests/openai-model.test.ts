@@ -345,6 +345,27 @@ describe('the limit on requests in one minute', () => {
     expect(calls).toHaveLength(1);
   });
 
+  it('a refused request is not tried again when there is no room soon; the status is reported at once', async () => {
+    vi.useFakeTimers();
+    const { send, calls } = fakeFetch(429, { error: { message: 'slow down' } });
+    const model = createOpenAiModel({
+      apiKey: KEY,
+      model: 'm',
+      fetch: send,
+      requestsPerMinute: 1,
+      retryWaitMs: 5,
+    });
+
+    const outcome = model.complete(request()).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(100);
+    const error = (await outcome) as ModelError;
+    expect(error).toBeInstanceOf(ModelError);
+    expect(error.status).toBe(429);
+    expect(error.retryable).toBe(true);
+    // The one request of this minute was used; the second try would have waited a minute.
+    expect(calls).toHaveLength(1);
+  });
+
   it('without the setting nothing waits', async () => {
     const { send, calls } = fakeFetch(200, ANSWER);
     const model = createOpenAiModel({ apiKey: KEY, model: 'm', fetch: send });
