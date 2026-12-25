@@ -27,10 +27,11 @@ jobs:
     timeout-minutes: 6
     steps:
       # A sleeping instance answers 502 at once and needs about a minute to start, so the
-      # request is repeated for up to two and a half minutes.
+      # request is repeated every 15 seconds, nine times at most. That is two minutes when
+      # the refusals come at once and five when every try hangs, inside the job's limit.
       - name: Request the health endpoint until it answers
         run: >-
           curl --silent --show-error --fail
-          --retry 10 --retry-delay 15 --retry-all-errors --max-time 60
+          --retry 8 --retry-delay 15 --retry-all-errors --max-time 20
           --output /dev/null --write-out 'status %{http_code} in %{time_total}s\n'
           https://twiggy-genie-5m8v.onrender.com/healthz
