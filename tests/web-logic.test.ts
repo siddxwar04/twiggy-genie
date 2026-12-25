@@ -16,6 +16,7 @@ import {
   rupees,
   stepText,
 } from '../web/src/lib/format.ts';
+import { guestCredentials } from '../web/src/lib/guest.ts';
 import { takeEvents } from '../web/src/lib/sse.ts';
 import type { Cart, Order, Profile, Review } from '../web/src/lib/types.ts';
 import {
@@ -299,6 +300,23 @@ describe('what the order ticket shows', () => {
     expect(isActive({ ...placed, status: 'OUT_FOR_DELIVERY' })).toBe(true);
     expect(isActive({ ...placed, status: 'DELIVERED' })).toBe(false);
     expect(isActive({ ...placed, status: 'CANCELLED' })).toBe(false);
+  });
+});
+
+describe('trying the app as a guest', () => {
+  it('makes an address that cannot receive mail and a password nobody has seen, new each time', () => {
+    let next = 0;
+    const counting = (length: number) =>
+      Uint8Array.from({ length }, () => {
+        next += 1;
+        return next % 256;
+      });
+    const first = guestCredentials(counting);
+    const second = guestCredentials(counting);
+    expect(first.email).toMatch(/^guest-[0-9a-f]{16}@example\.com$/);
+    expect(first.password).toMatch(/^[0-9a-f]{32}$/);
+    expect(second.email).not.toBe(first.email);
+    expect(second.password).not.toBe(first.password);
   });
 });
 
