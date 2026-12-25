@@ -13,6 +13,7 @@ import type { Logger } from '../logger.ts';
 import type { McpEntry } from '../mcp/entry.ts';
 import { recordApproval } from '../orders/order-service.ts';
 import type { OrderSettings } from '../policy/lifecycle.ts';
+import { getMemory, memoryForChat } from '../preferences/preference-service.ts';
 import { currentUser, parse, requireUser, webAccountOnly } from './account-routes.ts';
 import { createMessageLimiter, createUserTokenBudget, recordUsage, tokensUsedToday } from './chat-limits.ts';
 
@@ -304,9 +305,20 @@ export function chatRoutes(deps: ChatDeps): Router {
         return;
       }
 
+      // What this person ordered before and the preferences they saved. This is a read of
+      // their own data for the prompt, not a commerce action: whatever the model does with it
+      // still goes through the six MCP tools, which enforce diet, allergens, limits and open
+      // restaurants. A turn works without it, so a failed read costs the memory, not the turn.
+      const memory = await getMemory(db, user)
+        .then(memoryForChat)
+        .catch((error) => {
+          logger.error({ err: error }, 'memory was not loaded');
+          return null;
+        });
+
       const summary = await runTurn(
         { model: deps.model, session, signal: gone.signal },
-        { history, text: last.text },
+        { history, text: last.text, memory },
         emit,
       );
       // The turn has already ended for the browser; nothing below may add to the stream.

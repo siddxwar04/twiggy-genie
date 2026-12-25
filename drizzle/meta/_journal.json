@@ -50,6 +50,13 @@
       "when": 1798185922072,
       "tag": "0006_delivery_point",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798187743194,
+      "tag": "0007_preferences",
+      "breakpoints": true
     }
   ]
 }

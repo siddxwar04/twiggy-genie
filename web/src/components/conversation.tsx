@@ -22,10 +22,11 @@ import {
   withSpoken,
 } from '../lib/dictation.ts';
 import { allergenName, DIET_LABEL, rupees } from '../lib/format.ts';
-import type { Profile } from '../lib/types.ts';
+import type { Profile, UsualDish } from '../lib/types.ts';
 import type { ChatApi } from '../state/use-chat.ts';
 import type { OrderApi } from '../state/use-order.ts';
 import { GenieReply } from './genie-message.tsx';
+import { UsualRow } from './memory-panel.tsx';
 
 // The conversation column: the log of messages, and the box the person types in.
 
@@ -49,12 +50,15 @@ export function Conversation({
   order,
   profile,
   online,
+  usual,
   onOpenMenu,
 }: {
   chat: ChatApi;
   order: OrderApi;
   profile: Profile;
   online: boolean;
+  /** The remembered dish the welcome screen may offer, or null (see welcomeUsual). */
+  usual: UsualDish | null;
   onOpenMenu: (restaurantId: string) => void;
 }) {
   const log = useRef<HTMLDivElement>(null);
@@ -132,6 +136,7 @@ export function Conversation({
                   </li>
                 ))}
               </ul>
+              {usual && <UsualRow dish={usual} order={order} />}
             </div>
           )}
           {chat.messages.map((message) =>

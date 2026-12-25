@@ -1,13 +1,16 @@
+import { History } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { AuthScreen, type Credentials } from './components/auth-screen.tsx';
 import { Composer, Conversation } from './components/conversation.tsx';
 import { MenuDialog, OrdersDialog } from './components/dialogs.tsx';
 import { Header } from './components/header.tsx';
+import { MemoryDialog, useMemory } from './components/memory-panel.tsx';
 import { ProfileEditor, type ProfileValues } from './components/profile-form.tsx';
 import { OrderBar, Ticket, ticketTitle as ticketHeading } from './components/ticket.tsx';
 import { LiveRegions, Modal, Wisp } from './components/ui.tsx';
 import { api, getToken, setToken, whenSignedOut } from './lib/api.ts';
+import { welcomeUsual } from './lib/memory.ts';
 import type { Profile } from './lib/types.ts';
 import { rulesInForce } from './state/order-state.ts';
 import { useChat } from './state/use-chat.ts';
@@ -134,7 +137,7 @@ function Shop({
   const rules = rulesInForce(profile, order.state.cart);
 
   const [menuOf, setMenuOf] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<'profile' | 'orders' | 'ticket' | null>(null);
+  const [dialog, setDialog] = useState<'profile' | 'orders' | 'ticket' | 'memory' | null>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const ticketTitle = useRef<HTMLHeadingElement>(null);
 
@@ -147,6 +150,15 @@ function Shop({
     if (!window.matchMedia('(min-width: 1024px)').matches) setDialog('ticket');
     else ticketTitle.current?.focus();
   }, [placedId]);
+
+  // What Genie remembers is read on arrival, and again after an order is placed or the
+  // profile is saved: both change what is remembered or whether it may be ordered.
+  const memory = useMemory();
+  const loadMemory = memory.load;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: placedId and profile are when to read again, not what is read
+  useEffect(() => {
+    void loadMemory();
+  }, [loadMemory, placedId, profile]);
 
   const storedPoint = profile.location;
   const saveProfile = useCallback(
@@ -216,7 +228,14 @@ function Shop({
 
       <div className="flex min-h-0 flex-1">
         <main className="flex min-w-0 flex-1 flex-col">
-          <Conversation chat={chat} order={order} profile={profile} online={online} onOpenMenu={setMenuOf} />
+          <Conversation
+            chat={chat}
+            order={order}
+            profile={profile}
+            online={online}
+            usual={welcomeUsual(memory.memory)}
+            onOpenMenu={setMenuOf}
+          />
           <OrderBar order={order} onOpen={() => setDialog('ticket')} />
           <Composer chat={chat} online={online} composerRef={composer} />
         </main>
@@ -235,9 +254,26 @@ function Shop({
         <Ticket order={order} profile={profile} inSheet />
       </Modal>
 
-      <Modal open={dialog === 'profile'} title="Your profile" onClose={() => setDialog(null)}>
+      <Modal
+        open={dialog === 'profile'}
+        title="Your profile"
+        onClose={() => setDialog(null)}
+        footer={
+          <button type="button" className="btn-quiet min-h-11" onClick={() => setDialog('memory')}>
+            <History size={16} aria-hidden="true" />
+            What Genie remembers
+          </button>
+        }
+      >
         <ProfileEditor profile={profile} onSave={saveProfile} onDone={() => setDialog(null)} />
       </Modal>
+
+      <MemoryDialog
+        open={dialog === 'memory'}
+        memory={memory}
+        diet={rules.diet}
+        onClose={() => setDialog(null)}
+      />
 
       <OrdersDialog open={dialog === 'orders'} order={order} onClose={() => setDialog(null)} />
 

@@ -309,6 +309,37 @@ export const orderItems = pgTable(
   ],
 );
 
+// ---------------------------------------------------------------- preference memory
+
+export const SPICE_PREFERENCES = ['mild', 'medium', 'hot'] as const;
+export type SpicePreference = (typeof SPICE_PREFERENCES)[number];
+
+// What a person told us they like, and their two controls over what is remembered. What
+// they usually order is NOT here: it is worked out from their orders on every read, so it
+// cannot go stale and there is no second copy of it to delete. No row means the defaults.
+export const preferences = pgTable(
+  'preferences',
+  {
+    userId: text('user_id')
+      .primaryKey()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    // False: nothing from past orders or from this row is used to personalise.
+    memoryEnabled: boolean('memory_enabled').notNull().default(true),
+    // Set by "Forget everything": orders placed at or before this moment are no longer read.
+    forgetBefore: timestamp('forget_before', { withTimezone: true }),
+    // Cuisine names taken from the catalogue, never free text (the service checks each one).
+    favouriteCuisines: text('favourite_cuisines').array().notNull().default(emptyTextArray),
+    spice: text('spice').$type<SpicePreference>(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check(
+      'preferences_spice_check',
+      sql`${table.spice} is null or ${table.spice} in (${sqlList(SPICE_PREFERENCES)})`,
+    ),
+  ],
+);
+
 // Tokens the chat assistant has used on each UTC day. One row per day, added to after
 // every turn. It exists to enforce a daily cap, so a public link cannot run up a model
 // bill; it holds no user data.

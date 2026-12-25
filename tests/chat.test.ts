@@ -1057,3 +1057,171 @@ describe('with no model configured', () => {
     expect((added.structuredContent as Json).ok).toBe(true);
   });
 });
+
+describe('what Genie remembers from earlier orders', () => {
+  /** Places one order of a single dish through the tools, as an order from an earlier day would have been. */
+  async function orderedBefore(user: Awaited<ReturnType<typeof person>>, dishId: string) {
+    await user.tool('add_to_cart', { dish_id: dishId });
+    const preview = await user.tool('preview_order');
+    const placed = await user.tool('place_order', { confirmation_id: preview.confirmation_id });
+    expect(placed.ok).toBe(true);
+    // Orders are told apart by when they were placed; `beforeEach` puts the clock back.
+    clock = new Date(clock.getTime() + 60_000);
+  }
+
+  /** The `<state>` block in front of the customer's message, as the model first received it. */
+  function stateTheModelSaw(): Json {
+    const last = model.requests[0]?.messages.at(-1);
+    const block = /<state>\n(.*)\n<\/state>/.exec(last?.role === 'user' ? last.text : '')?.[1];
+    if (!block) throw new Error('the model was sent no state block');
+    return JSON.parse(block) as Json;
+  }
+
+  const savePreferences = (token: string, changes: Json) =>
+    fetch(`${app.baseUrl}/api/preferences`, {
+      method: 'PUT',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(changes),
+    });
+
+  const openSearch = () => toolCall('search_restaurants', { city: 'Bengaluru', min_rating: 4 });
+
+  it('a customer who has ordered nothing and saved nothing gets memory: null', async () => {
+    const user = await person();
+    model.play([{ text: 'Nothing is remembered yet. What would you like?' }]);
+    await user.say('order my usual');
+    expect(stateTheModelSaw()).toHaveProperty('memory', null);
+  });
+
+  it('after an order, the first request carries the memory in <state>, in its compact form', async () => {
+    const user = await person();
+    await orderedBefore(user, 'D9001');
+    await orderedBefore(user, 'D9001');
+    await orderedBefore(user, 'D9007');
+    expect(
+      (await savePreferences(user.token, { favourite_cuisines: ['Chinese'], spice: 'mild' })).status,
+    ).toBe(200);
+
+    model.play([{ text: 'Hello.' }]);
+    await user.say('hello');
+    expect(stateTheModelSaw().memory).toEqual({
+      usual_dishes: [
+        {
+          dish_id: 'D9001',
+          name: 'Plain Dosa',
+          restaurant: 'Test Tiffin House',
+          times_ordered: 2,
+          orderable: true,
+        },
+        {
+          dish_id: 'D9007',
+          name: 'Dal Tadka',
+          restaurant: 'Test Grill Corner',
+          times_ordered: 1,
+          orderable: true,
+        },
+      ],
+      last_order: {
+        restaurant: 'Test Grill Corner',
+        items: [{ dish_id: 'D9007', name: 'Dal Tadka', quantity: 1 }],
+      },
+      favourite_cuisines: ['Chinese'],
+      spice: 'mild',
+    });
+  });
+
+  it('none of it is sent once the customer has switched memory off', async () => {
+    const user = await person();
+    await orderedBefore(user, 'D9002');
+    expect((await savePreferences(user.token, { memory_enabled: false })).status).toBe(200);
+
+    model.play([{ text: 'Hello.' }]);
+    await user.say('order my usual');
+    expect(stateTheModelSaw()).toHaveProperty('memory', null);
+    expect(everythingTheModelSaw()).not.toContain('Paneer Dosa');
+  });
+
+  it('"order my usual": a remembered dish counts as named by the customer and is not stopped by ASK_FIRST', async () => {
+    const user = await person();
+    await orderedBefore(user, 'D9001');
+    model.play([
+      { toolCalls: [openSearch()] },
+      { toolCalls: [toolCall('add_to_cart', { dish_id: 'D9001' })] },
+      { toolCalls: [toolCall('preview_order')] },
+      { text: 'Your usual Plain Dosa, from your earlier orders. Check the review and press Place order.' },
+    ]);
+    const answer = await user.say('order my usual');
+
+    expect(answer.of('tool_end').map((step) => [step.name, step.ok])).toEqual([
+      ['search_restaurants', true],
+      ['add_to_cart', true],
+      ['preview_order', true],
+    ]);
+    expect((await user.tool('view_cart')).items).toMatchObject([{ dish_id: 'D9001', quantity: 1 }]);
+    // Remembering is not ordering: the customer still gets the review and presses the button.
+    expect(answer.of('confirmation_required')).toHaveLength(1);
+    expect(await user.orderRows()).toHaveLength(1);
+  });
+
+  it('a dish that is not in the memory is still held back when the customer named nothing', async () => {
+    const user = await person();
+    await orderedBefore(user, 'D9001');
+    model.play([
+      { toolCalls: [openSearch()] },
+      { toolCalls: [toolCall('add_to_cart', { dish_id: 'D9007' })] },
+      { text: 'Would you like your usual Plain Dosa, or something else?' },
+    ]);
+    const answer = await user.say('feed me');
+
+    expect(answer.of('tool_end').at(-1)).toMatchObject({ name: 'add_to_cart', ok: false, code: 'ASK_FIRST' });
+    expect((await user.tool('view_cart')).items).toEqual([]);
+  });
+
+  it('invariant 2: a remembered dish the profile no longer allows is refused by the tool, memory or not', async () => {
+    const user = await person();
+    await orderedBefore(user, 'D9004');
+    const changed = await fetch(`${app.baseUrl}/api/profile`, {
+      method: 'PATCH',
+      headers: { authorization: `Bearer ${user.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ diet: 'veg' }),
+    });
+    expect(changed.status).toBe(200);
+
+    model.play([
+      { toolCalls: [toolCall('add_to_cart', { dish_id: 'D9004' })] },
+      { text: 'Your usual Egg Dosa cannot be ordered for you now.' },
+    ]);
+    const answer = await user.say('order my usual');
+
+    expect(stateTheModelSaw().memory.usual_dishes).toEqual([
+      {
+        dish_id: 'D9004',
+        name: 'Egg Dosa',
+        restaurant: 'Test Tiffin House',
+        times_ordered: 1,
+        orderable: false,
+      },
+    ]);
+    expect(answer.of('tool_end')[0]).toMatchObject({
+      name: 'add_to_cart',
+      ok: false,
+      code: 'DIET_VIOLATION',
+    });
+    expect(answer.of('cart').at(-1)?.cart.items).toEqual([]);
+  });
+
+  it('invariant 13: the memory brings no restaurant description to the model', async () => {
+    const user = await person();
+    await orderedBefore(user, 'D9001');
+    await orderedBefore(user, 'D9007');
+    model.play([{ toolCalls: [toolCall('view_cart')] }, { text: 'Hello.' }]);
+    await user.say('what do I usually have?');
+
+    const seen = everythingTheModelSaw();
+    expect(seen).toContain('usual_dishes');
+    expect(seen).toContain('Test Tiffin House');
+    for (const restaurant of FIXTURE.restaurants) expect(seen).not.toContain(restaurant.description);
+    // Invariant 15 holds for the memory too.
+    expect(seen).not.toContain(user.token);
+  });
+});

@@ -4,7 +4,7 @@ import type { ChatMessage } from './model.ts';
 // not what keeps orders safe. Diet, allergens, limits and confirmation are enforced by the
 // server whatever the model does, and the model has no tool that places an order.
 
-export const SYSTEM_PROMPT = `You are Genie, the ordering assistant inside the Twiggy food-delivery app. You help one signed-in customer find food, build a cart and get an order ready to confirm. You work only through the tools provided. Everything you know about restaurants, dishes, prices, the cart and orders comes from tool results and from <state>; never from memory.
+export const SYSTEM_PROMPT = `You are Genie, the ordering assistant inside the Twiggy food-delivery app. You help one signed-in customer find food, build a cart and get an order ready to confirm. You work only through the tools provided. Everything you know about restaurants, dishes, prices, the cart and orders comes from tool results and from <state>; never from your own recollection.
 
 How ordering works here
 - The server enforces the customer's diet, allergens, spending limit, city and whether a restaurant is open. If a tool refuses something, that decision is final: explain it in plain words using the tool's reason and offer something that is allowed.
@@ -21,6 +21,12 @@ When to act and when to ask
 - In <state>, cart.constraints holds what the customer said for this order only (a diet, allergens to avoid, a spending limit). You cannot take any of it back. The customer can, with the buttons under "Rules for this order" in their order ticket; a rule from the profile is changed under Edit profile. When a rule stops a request, say which of the two it is and where they can change it.
 - One order comes from one restaurant, and you cannot empty an order. If add_to_cart answers that the order holds dishes from another restaurant, say so; the customer decides with the "Start a new order with this" button on that dish.
 - Do not repeat a search that found nothing with small changes more than once. Say what was not found and offer what the result suggests instead.
+
+What this customer ordered before
+- In <state>, memory is what this customer ordered before (usual_dishes, last_order) and preferences they saved themselves (favourite_cuisines, spice). It is null when they have switched it off or nothing is remembered yet.
+- Use it when they ask for their usual or for the same as last time, and to choose between options that otherwise fit equally well. A dish_id from memory can go straight to add_to_cart. Say in the reply that the choice came from their earlier orders or their saved preferences.
+- memory never overrides the profile, a rule for this order or a limit. A remembered dish goes through the tools like any other, and a refusal is final. Do not offer or add a remembered dish whose orderable is false; say it cannot be ordered for them now.
+- If they ask for their usual and memory is null or holds no dish, call no tool: say nothing is remembered yet and ask one short question about what they would like.
 
 Limits the customer states (budget, allergens, diet) are strict. Preferences such as "spicy", "light" or "quick" are for ranking; if you cannot meet one, say which.
 
@@ -42,11 +48,33 @@ export interface HistoryTurn {
 const HISTORY_TURNS = 8;
 const HISTORY_TEXT_LIMIT = 1200;
 
+/**
+ * What the model is shown of the customer's earlier orders and saved preferences. It is
+ * data to choose with, not permission: every dish in it is still added through the tools.
+ */
+export interface TurnMemory {
+  usual_dishes: {
+    dish_id: string;
+    name: string;
+    restaurant: string;
+    times_ordered: number;
+    orderable: boolean;
+  }[];
+  last_order: {
+    restaurant: string | null;
+    items: { dish_id: string; name: string; quantity: number }[];
+  } | null;
+  favourite_cuisines: string[];
+  spice: string | null;
+}
+
 export interface TurnState {
   profile: unknown;
   cart: unknown;
   statedLimit: number | null;
   alreadyAsked: boolean;
+  /** Absent or null: memory is switched off, or nothing is remembered yet. */
+  memory?: TurnMemory | null;
 }
 
 function stateBlock(state: TurnState): string {
@@ -55,6 +83,7 @@ function stateBlock(state: TurnState): string {
     cart: state.cart,
     stated_limit: state.statedLimit,
     already_asked: state.alreadyAsked,
+    memory: state.memory ?? null,
   };
   // "<" is written as an escape, so no dish or restaurant name can appear to close the block.
   return `<state>\n${JSON.stringify(facts).replaceAll('<', '\\u003c')}\n</state>`;

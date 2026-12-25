@@ -788,3 +788,144 @@ describe('a reply shown while it is written', () => {
     expect(replyText('Looking.', 'Two dosas')).toBe('Looking.\n\nTwo dosas');
   });
 });
+
+describe('what Genie remembers, in words', async () => {
+  const {
+    dayInIndia,
+    FORGET_EXPLANATION,
+    inferredNote,
+    lastOrderLine,
+    MAX_FAVOURITE_CUISINES,
+    orderedLine,
+    SPICE_CHOICES,
+    usualRowText,
+    welcomeUsual,
+    withChoice,
+  } = await import('../web/src/lib/memory.ts');
+  type Memory = import('../web/src/lib/types.ts').Memory;
+  type UsualDish = import('../web/src/lib/types.ts').UsualDish;
+
+  const dosa: UsualDish = {
+    dish_id: 'D9001',
+    name: 'Test Dosa',
+    restaurant_id: 'R900',
+    restaurant_name: 'Test Kitchen',
+    times_ordered: 3,
+    last_ordered_at: '2026-12-23T06:00:00.000Z',
+    orderable: true,
+    blocked_reasons: [],
+  };
+  const curry: UsualDish = {
+    ...dosa,
+    dish_id: 'D9002',
+    name: 'Test Curry',
+    times_ordered: 5,
+    orderable: false,
+    blocked_reasons: [{ code: 'DIET_VIOLATION' }],
+  };
+  const nothing: Memory = {
+    memory_enabled: true,
+    explicit: { favourite_cuisines: [], spice: null },
+    inferred: { based_on_orders: 0, since: null, usual_dishes: [], last_order: null, usual_cuisine: null },
+    available_cuisines: ['Chinese', 'North Indian', 'South Indian'],
+  };
+  const withOrders = (usual: UsualDish[], count = 4): Memory => ({
+    ...nothing,
+    inferred: { ...nothing.inferred, based_on_orders: count, usual_dishes: usual },
+  });
+
+  it('shows the day in Indian time whatever the device is set to', () => {
+    expect(dayInIndia('2026-12-23T06:00:00.000Z')).toBe('23 Dec 2026');
+    // Half past midnight in India is still the evening before in UTC.
+    expect(dayInIndia('2026-12-23T19:00:00.000Z')).toBe('24 Dec 2026');
+  });
+
+  it('words a usual dish with how often and when it was ordered', () => {
+    expect(orderedLine(dosa)).toBe('ordered 3 times, last on 23 Dec 2026');
+    expect(orderedLine({ ...dosa, times_ordered: 1 })).toBe('ordered 1 time, last on 23 Dec 2026');
+    expect(usualRowText(dosa)).toBe('Your usual: Test Dosa from Test Kitchen · ordered 3 times');
+  });
+
+  it('offers on the welcome screen only a dish the server marks as orderable', () => {
+    // The curry was ordered more often, but the profile no longer allows it: it gets no button.
+    expect(welcomeUsual(withOrders([curry, dosa]))).toBe(dosa);
+    expect(welcomeUsual(withOrders([curry]))).toBeNull();
+  });
+
+  it('offers nothing while the memory is loading, empty or switched off', () => {
+    expect(welcomeUsual(null)).toBeNull();
+    expect(welcomeUsual(nothing)).toBeNull();
+    expect(welcomeUsual({ ...withOrders([dosa]), memory_enabled: false })).toBeNull();
+  });
+
+  it('words the last order with its quantities, restaurant and day', () => {
+    const last = {
+      order_id: 'ord_1',
+      placed_at: '2026-12-23T06:00:00.000Z',
+      restaurant: { id: 'R900', name: 'Test Kitchen' as string | null },
+      items: [
+        { dish_id: 'D9001', name: 'Test Dosa', quantity: 2 },
+        { dish_id: 'D9002', name: 'Test Curry', quantity: 1 },
+      ],
+    };
+    expect(lastOrderLine(last)).toBe('2 × Test Dosa, 1 × Test Curry from Test Kitchen on 23 Dec 2026');
+    expect(lastOrderLine({ ...last, restaurant: { id: 'R900', name: null } })).toBe(
+      '2 × Test Dosa, 1 × Test Curry on 23 Dec 2026',
+    );
+  });
+
+  it('says honestly what the part read from orders is based on, or why it is empty', () => {
+    expect(inferredNote(nothing)).toBe('Nothing yet: this fills in after your first order.');
+    expect(inferredNote(withOrders([dosa]))).toBe(
+      'Worked out from 4 orders. Cancelled orders are not counted.',
+    );
+    expect(inferredNote(withOrders([dosa], 1))).toBe(
+      'Worked out from 1 order. Cancelled orders are not counted.',
+    );
+    const since = '2026-12-20T06:00:00.000Z';
+    expect(inferredNote({ ...nothing, inferred: { ...nothing.inferred, since } })).toBe(
+      'Nothing since you chose "Forget everything" on 20 Dec 2026: this fills in after your next order.',
+    );
+    expect(
+      inferredNote({ ...withOrders([dosa], 2), inferred: { ...withOrders([dosa], 2).inferred, since } }),
+    ).toBe('Worked out from 2 orders placed after 20 Dec 2026. Cancelled orders are not counted.');
+    expect(inferredNote({ ...withOrders([dosa]), memory_enabled: false })).toBe(
+      'Switched off. Genie is not using your past orders.',
+    );
+  });
+
+  it('says exactly what forgetting does before the person confirms it', () => {
+    expect(FORGET_EXPLANATION).toBe(
+      'Clears your saved preferences and stops using orders placed before now. Your order history itself is kept.',
+    );
+  });
+
+  it('keeps chosen cuisines in the order the server lists them, each once', () => {
+    const available = nothing.available_cuisines;
+    expect(withChoice([], 'South Indian', true, available)).toEqual(['South Indian']);
+    expect(withChoice(['South Indian'], 'Chinese', true, available)).toEqual(['Chinese', 'South Indian']);
+    expect(withChoice(['Chinese', 'South Indian'], 'Chinese', false, available)).toEqual(['South Indian']);
+    expect(withChoice(['Chinese'], 'Chinese', true, available)).toEqual(['Chinese']);
+    expect(MAX_FAVOURITE_CUISINES).toBe(5);
+  });
+
+  it('offers the three spice levels the server accepts, and a way to have none', () => {
+    expect(SPICE_CHOICES.map((choice) => choice.value)).toEqual([null, 'mild', 'medium', 'hot']);
+  });
+
+  it('never promises that a remembered dish is free of an allergen or safe', () => {
+    const lines = [
+      usualRowText(dosa),
+      orderedLine(dosa),
+      inferredNote(nothing),
+      inferredNote(withOrders([dosa])),
+      FORGET_EXPLANATION,
+    ];
+    for (const line of lines) expect(line).not.toMatch(/-free|\bsafe\b|allergy-safe|healthy/i);
+    const page = readFileSync(
+      path.join(import.meta.dirname, '..', 'web', 'src', 'components', 'memory-panel.tsx'),
+      'utf8',
+    );
+    expect(page).not.toMatch(/-free\b|\bsafe\b|allergy-safe|healthy/i);
+  });
+});

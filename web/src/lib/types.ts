@@ -186,3 +186,42 @@ export type ChatEvent =
   | { type: 'order'; order: { order_id?: string } }
   | { type: 'error'; code: string; message: string; retryable: boolean }
   | { type: 'done'; reason: string };
+
+export type SpicePreference = 'mild' | 'medium' | 'hot';
+
+/** A dish the person has ordered before, with the server's verdict on ordering it now. */
+export interface UsualDish {
+  dish_id: string;
+  name: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  times_ordered: number;
+  last_ordered_at: string;
+  orderable: boolean;
+  blocked_reasons: BlockedReason[];
+}
+
+/**
+ * What Genie remembers, as GET /api/preferences sends it. The two parts are kept apart so
+ * the page can label each: `inferred` was worked out from orders, `explicit` is what the
+ * person chose themselves.
+ */
+export interface Memory {
+  memory_enabled: boolean;
+  explicit: { favourite_cuisines: string[]; spice: SpicePreference | null };
+  inferred: {
+    based_on_orders: number;
+    /** Only orders placed after this moment are used; null when nothing was forgotten. */
+    since: string | null;
+    usual_dishes: UsualDish[];
+    last_order: {
+      order_id: string;
+      placed_at: string;
+      restaurant: { id: string; name: string | null };
+      items: { dish_id: string; name: string; quantity: number }[];
+    } | null;
+    usual_cuisine: { cuisine: string; orders: number } | null;
+  };
+  /** The cuisines the server accepts as favourites. */
+  available_cuisines: string[];
+}

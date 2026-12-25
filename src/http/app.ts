@@ -18,6 +18,7 @@ import { chatRoutes } from './chat-routes.ts';
 import { commerceRoutes } from './commerce-routes.ts';
 import { parseLooseBody } from './loose-body.ts';
 import { orderEventsRoutes } from './order-events-routes.ts';
+import { preferenceRoutes } from './preference-routes.ts';
 import { voiceRoutes } from './voice-routes.ts';
 
 export interface AppDeps {
@@ -88,7 +89,7 @@ export function createApp(deps: AppDeps): { app: Express; close(): Promise<void>
     res.setHeader('access-control-allow-origin', '*');
     res.setHeader('access-control-expose-headers', 'x-request-id, www-authenticate');
     if (req.method === 'OPTIONS') {
-      res.setHeader('access-control-allow-methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+      res.setHeader('access-control-allow-methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
       res.setHeader('access-control-allow-headers', CORS_HEADERS);
       res.setHeader('access-control-max-age', '600');
       res.status(204).end();
@@ -134,6 +135,7 @@ export function createApp(deps: AppDeps): { app: Express; close(): Promise<void>
   );
   app.use('/api', commerceRoutes(database.db, settings, logger));
   app.use('/api', orderEventsRoutes({ db: database.db, settings, logger }));
+  app.use('/api', preferenceRoutes(database.db, settings.now));
   // The chat reaches the shop through `mcp`, the same entry function that serves POST /mcp.
   app.use(
     '/api',

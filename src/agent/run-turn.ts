@@ -1,7 +1,7 @@
 import { honestWording, wordingStream } from './honest-wording.ts';
 import type { McpSession, ToolOutcome } from './mcp-session.ts';
 import { type ChatMessage, type ChatModel, ModelError, type ToolCall, type ToolDefinition } from './model.ts';
-import { askedLastTurn, buildMessages, type HistoryTurn } from './prompt.ts';
+import { askedLastTurn, buildMessages, type HistoryTurn, type TurnMemory } from './prompt.ts';
 import { statedLimit } from './stated-limit.ts';
 import { isTypedConfirm } from './typed-confirm.ts';
 
@@ -106,6 +106,11 @@ export interface TurnInput {
   history: HistoryTurn[];
   /** The new message. */
   text: string;
+  /**
+   * What the customer ordered before and the preferences they saved, read by the chat route
+   * for the signed-in person. Absent or null when it is switched off or empty.
+   */
+  memory?: TurnMemory | null;
 }
 
 export interface TurnDeps {
@@ -353,6 +358,12 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
   let saidALimit = false;
   let alreadyAsked = false;
   let dishesInCart: unknown[] = [];
+  // A dish the customer ordered before is theirs to name with "my usual" or "the same again".
+  const memory = input.memory ?? null;
+  const dishesRemembered: unknown[] = [
+    ...(memory?.usual_dishes ?? []).map((dish) => dish.dish_id),
+    ...(memory?.last_order?.items ?? []).map((item) => item.dish_id),
+  ];
   let searchedForSomething = false;
   let searchedWithNothing = false;
   let resultsShown = 0;
@@ -391,6 +402,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
       cart: pick(cart.body, ['restaurant', 'items', 'total', 'constraints']),
       statedLimit: limit,
       alreadyAsked,
+      memory,
     });
   } catch {
     emit({
@@ -459,7 +471,9 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
     // search of this turn was the model's own idea (no dish, cuisine or limit from the
     // customer), a new dish is not put in the cart: the options are shown and the model
     // is told to ask. This is read from the model's own calls, not from the customer's
-    // wording. It does not apply once we have asked, or to a dish already in the cart.
+    // wording. It does not apply once we have asked, to a dish already in the cart, or to a
+    // dish from the customer's own earlier orders (the memory given to this turn): those the
+    // customer has named, now or before. The tool still checks every rule for such a dish.
     if (call.name === 'search_restaurants') {
       if (searchesForSomething(args)) searchedForSomething = true;
       else searchedWithNothing = true;
@@ -470,7 +484,8 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
       !searchedForSomething &&
       !saidALimit &&
       !alreadyAsked &&
-      !dishesInCart.includes(args.dish_id)
+      !dishesInCart.includes(args.dish_id) &&
+      !dishesRemembered.includes(args.dish_id)
     ) {
       end(false, 'ASK_FIRST', 'Genie asks before choosing a dish for you.', null);
       return JSON.stringify({ ok: false, error: { code: 'ASK_FIRST', message: ASK_FIRST } });
