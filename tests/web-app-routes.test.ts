@@ -68,6 +68,16 @@ describe('the page', () => {
     },
   );
 
+  it('HEAD answers like GET without a body, so a link checker finds the page', async () => {
+    const response = await fetch(`${app.baseUrl}/`, { method: 'HEAD' });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toContain('text/html');
+    expect(response.headers.get('content-security-policy')).toContain("default-src 'self'");
+    expect(await response.text()).toBe('');
+    // The API is not answered with the page for HEAD either.
+    expect((await fetch(`${app.baseUrl}/api/nothing-here`, { method: 'HEAD' })).status).toBe(404);
+  });
+
   it('carries a content security policy that allows this server only and forbids framing', async () => {
     const response = await fetch(`${app.baseUrl}/`);
     const policy = response.headers.get('content-security-policy') ?? '';

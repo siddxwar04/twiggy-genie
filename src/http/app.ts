@@ -165,7 +165,10 @@ export function createApp(deps: AppDeps): { app: Express; close(): Promise<void>
     );
     app.use(express.static(deps.webDir, { index: false }));
     app.use((req, res, next) => {
-      const isPage = req.method === 'GET' && !req.path.startsWith('/api/') && req.path !== '/mcp';
+      // HEAD as well as GET: link checkers and uptime monitors ask with HEAD, and a 404 there
+      // makes a working page look dead.
+      const asksForAPage = req.method === 'GET' || req.method === 'HEAD';
+      const isPage = asksForAPage && !req.path.startsWith('/api/') && req.path !== '/mcp';
       if (!isPage || req.path.startsWith('/assets/')) return next();
       // The page may load scripts, styles and fonts from this server only, and may not be framed.
       res.setHeader(
