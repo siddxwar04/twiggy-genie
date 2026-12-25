@@ -14,8 +14,15 @@ import { Notice, Spinner, Wisp } from './ui.tsx';
 
 type GenieMessage = Extract<ChatMessage, { role: 'genie' }>;
 
+function activityText(running: Step | undefined, stepCount: number, writing: boolean): string {
+  if (running) return stepText(running);
+  // Once words are arriving, the line says so instead of "thinking".
+  if (writing) return 'Writing the reply…';
+  return stepCount === 0 ? 'Reading your message…' : 'Thinking about the next step…';
+}
+
 /** "Searching restaurants…" while working; afterwards one line that opens the list of steps. */
-function Activity({ steps, working }: { steps: Step[]; working: boolean }) {
+function Activity({ steps, working, writing }: { steps: Step[]; working: boolean; writing: boolean }) {
   const [open, setOpen] = useState(false);
   const running = steps.findLast((step) => step.state === 'running');
 
@@ -23,11 +30,7 @@ function Activity({ steps, working }: { steps: Step[]; working: boolean }) {
     return (
       <p className="flex items-center gap-2 font-mono text-small text-ink-2">
         <Spinner />
-        {running
-          ? stepText(running)
-          : steps.length === 0
-            ? 'Reading your message…'
-            : 'Thinking about the next step…'}
+        {activityText(running, steps.length, writing)}
       </p>
     );
   }
@@ -198,7 +201,7 @@ export function GenieReply({
         Genie
       </p>
 
-      <Activity steps={message.steps} working={working} />
+      <Activity steps={message.steps} working={working} writing={message.text !== ''} />
 
       {message.results.map((block, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: result blocks are only ever appended

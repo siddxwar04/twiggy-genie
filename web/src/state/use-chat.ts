@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { ApiError, streamChat } from '../lib/api.ts';
-import { replyText } from '../lib/format.ts';
+import { replyAnnouncement, replyText } from '../lib/format.ts';
 import { orderUpdateText, stagesSince } from '../lib/order-stream.ts';
 import { withResults } from '../lib/results.ts';
 import type { ChatEvent, ChatMessage, Order, Review } from '../lib/types.ts';
@@ -100,6 +100,8 @@ export function useChat(order: OrderApi, announce: (text: string) => void) {
       stopper.current = controller;
       let finished = false;
       let failed = false;
+      // Why the reply did not finish, when it did not.
+      let problem: string | null = null;
       let spoken = '';
       // The part of the reply the model is writing right now, piece by piece.
       let writing = '';
@@ -184,6 +186,7 @@ export function useChat(order: OrderApi, announce: (text: string) => void) {
             break;
           case 'error':
             failed = true;
+            problem = event.message;
             patchReply((reply) => ({
               ...reply,
               error: { code: event.code, message: event.message, retryable: event.retryable },
@@ -214,6 +217,7 @@ export function useChat(order: OrderApi, announce: (text: string) => void) {
         );
         if (!finished) {
           // The connection closed before the server said it was done.
+          problem = 'The reply was interrupted.';
           patchReply((reply) => ({
             ...reply,
             state: 'stopped',
@@ -236,6 +240,7 @@ export function useChat(order: OrderApi, announce: (text: string) => void) {
                   retryable: error.code === 'NETWORK' || error.code === 'RATE_LIMITED',
                 }
               : { code: 'INTERNAL_ERROR', message: 'Something went wrong.', retryable: true };
+          problem = failure.message;
           patchReply((reply) => ({ ...reply, state: 'stopped', error: failure }));
         }
         // Whatever happened before the stop is on the server; show it.
@@ -245,7 +250,7 @@ export function useChat(order: OrderApi, announce: (text: string) => void) {
         setBusy(false);
         // A reply cut off while it was being written is said as far as it got.
         const said = replyText(spoken, writing);
-        announce(said === '' ? 'Genie has stopped.' : `Genie said: ${said}`);
+        announce(replyAnnouncement(said, problem));
       }
     },
     [order, announce, patchReply],

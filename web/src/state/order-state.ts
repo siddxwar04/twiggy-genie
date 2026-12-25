@@ -54,15 +54,40 @@ export type OrderAction =
   | { type: 'placing' }
   | { type: 'cancelling' }
   | { type: 'action-failed'; message: string }
+  | { type: 'action-cleared' }
   | { type: 'cancel-finished'; message: string | null }
   | { type: 'order-placed'; order: Order }
   | { type: 'order-shown'; order: Order }
   | { type: 'order-updated'; order: Order }
   | { type: 'order-cleared' };
 
+const STAGE_ORDER = ['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED'];
+
+/**
+ * True when `incoming` describes the order on screen as it was earlier. Two answers about one
+ * order can arrive out of order (a request sent before a cancel, a fallback request overtaken
+ * by the stream). An order only moves forward, so the later stage is the true one; a finished
+ * order never comes back to life.
+ */
+export function isOlderNews(shown: Order | null, incoming: Order): boolean {
+  if (shown === null || shown.order_id !== incoming.order_id) return false;
+  if (!isActive(shown)) return isActive(incoming);
+  return STAGE_ORDER.indexOf(incoming.status) < STAGE_ORDER.indexOf(shown.status) && isActive(incoming);
+}
+
 function without<Value>(record: Record<string, Value>, key: string): Record<string, Value> {
   const { [key]: _dropped, ...rest } = record;
   return rest;
+}
+
+/** The entries of `record` whose row is marked as belonging to another restaurant. */
+function onlyMismatch<Value>(
+  record: Record<string, Value>,
+  codes: Record<string, string>,
+): Record<string, Value> {
+  return Object.fromEntries(
+    Object.entries(record).filter(([dishId]) => codes[dishId] === 'CART_RESTAURANT_MISMATCH'),
+  );
 }
 
 export function orderReducer(state: OrderState, action: OrderAction): OrderState {
@@ -76,13 +101,17 @@ export function orderReducer(state: OrderState, action: OrderAction): OrderState
       // A review belongs to one version of the cart. Once the cart has moved on, the server
       // would refuse that confirmation, so it is taken off the screen at once.
       const outdated = state.review !== null && state.review.cart_version !== action.cart.cart_version;
+      const unchanged = state.cart !== null && state.cart.cart_version === action.cart.cart_version;
       return {
         ...state,
         cart: action.cart,
         loadError: null,
         busyLines: {},
-        lineErrors: {},
-        lineErrorCodes: {},
+        // An unchanged cart keeps the "another restaurant" mark on a row: what it says is
+        // still true, and the button it brings is the only way to act on it. Every other
+        // row error is about one attempt and goes with the next answer.
+        lineErrors: unchanged ? onlyMismatch(state.lineErrors, state.lineErrorCodes) : {},
+        lineErrorCodes: unchanged ? onlyMismatch(state.lineErrorCodes, state.lineErrorCodes) : {},
         review: outdated ? null : state.review,
         reviewStep: outdated ? 1 : state.reviewStep,
         reviewNotice: outdated ? 'changed' : state.reviewNotice,
@@ -100,6 +129,11 @@ export function orderReducer(state: OrderState, action: OrderAction): OrderState
         lineErrorCodes: without(state.lineErrorCodes, action.dishId),
       };
     case 'line-failed':
+      // An empty order has no other restaurant to be in the way (the person emptied it while
+      // the reply that reports the refusal was still running).
+      if (action.code === 'CART_RESTAURANT_MISMATCH' && state.cart?.items.length === 0) {
+        return { ...state, busyLines: without(state.busyLines, action.dishId) };
+      }
       // The quantity goes back to what the server last said.
       return {
         ...state,
@@ -143,6 +177,8 @@ export function orderReducer(state: OrderState, action: OrderAction): OrderState
       return { ...state, action: 'placing', actionError: null };
     case 'cancelling':
       return { ...state, action: 'cancelling', actionError: null };
+    case 'action-cleared':
+      return { ...state, actionError: null };
     case 'action-failed':
       return { ...state, action: 'idle', actionError: action.message };
     case 'cancel-finished':
@@ -160,12 +196,13 @@ export function orderReducer(state: OrderState, action: OrderAction): OrderState
       };
     case 'order-shown':
       // The person asked to see an order. A review of the current draft is left alone.
+      if (isOlderNews(state.order, action.order)) return state;
       return { ...state, order: action.order };
     case 'order-updated':
-      // News about the order on screen, and only that one. A finished order stays finished:
-      // an older answer that arrives late cannot bring it back to life.
+      // News about the order on screen, and only that one. An answer that arrives late
+      // cannot take the order back a stage or bring a finished one back to life.
       if (state.order?.order_id !== action.order.order_id) return state;
-      if (!isActive(state.order) && isActive(action.order)) return state;
+      if (isOlderNews(state.order, action.order)) return state;
       return { ...state, order: action.order };
     case 'order-cleared':
       return { ...state, order: null, actionError: null };

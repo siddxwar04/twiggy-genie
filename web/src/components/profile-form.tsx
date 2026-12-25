@@ -220,8 +220,16 @@ export function DeliveryPoint({
     }
     setAsking(true);
     setRefusal(null);
+    // Some browsers never answer when the permission question is dismissed, and their own
+    // time limit only starts once permission is given.
+    const noAnswer = setTimeout(() => {
+      setAsking(false);
+      setRefusal('The browser did not answer. Allow location for this page and try again.');
+    }, LOCATION_WAIT_MS + 5000);
     navigator.geolocation.getCurrentPosition(
       (position) => {
+        clearTimeout(noAnswer);
+        setRefusal(null);
         setAsking(false);
         onChange({
           lat: roundCoordinate(position.coords.latitude),
@@ -229,6 +237,7 @@ export function DeliveryPoint({
         });
       },
       (error) => {
+        clearTimeout(noAnswer);
         setAsking(false);
         setRefusal(
           error.code === error.PERMISSION_DENIED
@@ -252,7 +261,8 @@ export function DeliveryPoint({
           <p className="flex items-start gap-2 text-ui">
             <MapPin size={16} className="mt-1 shrink-0 text-ink-2" aria-hidden="true" />
             <span>
-              Set: {value.lat.toFixed(3)}, {value.lng.toFixed(3)} (rounded to about 100 m)
+              Set: {value.lat.toFixed(3)}, {value.lng.toFixed(3)} (rounded to about 100 m). Saved with the
+              rest of this form.
             </span>
           </p>
         )}

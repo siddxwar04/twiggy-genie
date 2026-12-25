@@ -16,8 +16,9 @@ import {
   clockTime,
   DIET_RULE,
   orderBarLine,
-  orderRuleName,
   orderRulePath,
+  orderRuleRemoved,
+  replyAnnouncement,
   replyText,
   rupees,
   stepText,
@@ -26,6 +27,7 @@ import { guestCredentials } from '../web/src/lib/guest.ts';
 import {
   createNewsFilter,
   followOrder,
+  OPEN_LIMIT_MS,
   orderUpdateText,
   retryDelayMs,
   stagesSince,
@@ -37,6 +39,7 @@ import type { Cart, Order, Profile, Review } from '../web/src/lib/types.ts';
 import {
   INITIAL_ORDER_STATE,
   isActive,
+  isOlderNews,
   orderReducer,
   quantityOf,
   rulesInForce,
@@ -245,6 +248,87 @@ describe('what the order ticket shows', () => {
     expect(state.order?.status).toBe('CANCELLED');
   });
 
+  it('does not let an answer that was asked for before a cancel show the order as active again', () => {
+    // "Track" asked for the order, the person cancelled, and then the older answer arrived.
+    let state = orderReducer(INITIAL_ORDER_STATE, {
+      type: 'order-placed',
+      order: { ...placed, status: 'PREPARING' },
+    });
+    state = orderReducer(state, {
+      type: 'order-updated',
+      order: { ...placed, status: 'CANCELLED', can_cancel: false },
+    });
+    state = orderReducer(state, {
+      type: 'order-shown',
+      order: { ...placed, status: 'PREPARING', can_cancel: true },
+    });
+    expect(state.order?.status).toBe('CANCELLED');
+    expect(state.order?.can_cancel).toBe(false);
+  });
+
+  it('does not take an order back a stage when an older answer arrives after a newer one', () => {
+    let state = orderReducer(INITIAL_ORDER_STATE, { type: 'order-placed', order: placed });
+    state = orderReducer(state, { type: 'order-updated', order: { ...placed, status: 'OUT_FOR_DELIVERY' } });
+    state = orderReducer(state, { type: 'order-updated', order: { ...placed, status: 'PREPARING' } });
+    expect(state.order?.status).toBe('OUT_FOR_DELIVERY');
+    state = orderReducer(state, { type: 'order-shown', order: { ...placed, status: 'ACCEPTED' } });
+    expect(state.order?.status).toBe('OUT_FOR_DELIVERY');
+    // Forward still works, and so does looking at a different order.
+    state = orderReducer(state, { type: 'order-updated', order: { ...placed, status: 'DELIVERED' } });
+    expect(state.order?.status).toBe('DELIVERED');
+    state = orderReducer(state, {
+      type: 'order-shown',
+      order: { ...placed, order_id: 'ord_9', status: 'PLACED' },
+    });
+    expect(state.order?.order_id).toBe('ord_9');
+    expect(isOlderNews(null, placed)).toBe(false);
+  });
+
+  it('keeps "another restaurant" on a row while the cart is unchanged, and drops it once the cart changes', () => {
+    let state = orderReducer(INITIAL_ORDER_STATE, { type: 'cart', cart: cart(4, [line]) });
+    state = orderReducer(state, {
+      type: 'line-failed',
+      dishId: 'D0200',
+      message: 'Your order has dishes from another restaurant.',
+      code: 'CART_RESTAURANT_MISMATCH',
+    });
+    state = orderReducer(state, {
+      type: 'line-failed',
+      dishId: 'D0300',
+      message: 'Could not reach the server.',
+    });
+    // The next message's first event is the same cart again.
+    state = orderReducer(state, { type: 'cart', cart: cart(4, [line]) });
+    expect(state.lineErrorCodes).toEqual({ D0200: 'CART_RESTAURANT_MISMATCH' });
+    expect(Object.keys(state.lineErrors)).toEqual(['D0200']);
+
+    state = orderReducer(state, { type: 'cart', cart: cart(5, [{ ...line, quantity: 2, line_total: 180 }]) });
+    expect(state.lineErrors).toEqual({});
+    expect(state.lineErrorCodes).toEqual({});
+  });
+
+  it('does not mark a row as "another restaurant" when the order is empty', () => {
+    let state = orderReducer(INITIAL_ORDER_STATE, { type: 'cart', cart: cart(6, []) });
+    state = orderReducer(state, {
+      type: 'line-failed',
+      dishId: 'D0200',
+      message: 'Your order has dishes from another restaurant.',
+      code: 'CART_RESTAURANT_MISMATCH',
+    });
+    expect(state.lineErrors).toEqual({});
+    expect(state.lineErrorCodes).toEqual({});
+  });
+
+  it('takes an old error away once a later action has worked', () => {
+    let state = orderReducer(INITIAL_ORDER_STATE, {
+      type: 'action-failed',
+      message: 'Something went wrong on the server.',
+    });
+    expect(state.actionError).toBe('Something went wrong on the server.');
+    state = orderReducer(state, { type: 'action-cleared' });
+    expect(state.actionError).toBeNull();
+  });
+
   it('does not let an older answer replace a newer cart', () => {
     let state = orderReducer(INITIAL_ORDER_STATE, {
       type: 'cart',
@@ -328,8 +412,13 @@ describe('taking back one rule said for this order', () => {
   });
 
   it('names what was removed', () => {
-    expect(orderRuleName({ kind: 'limit' })).toBe('Spending limit');
-    expect(orderRuleName({ kind: 'allergen', allergen: 'tree_nut' })).toBe('Avoiding tree nut');
+    expect(orderRuleRemoved({ kind: 'limit' })).toBe('Spending limit removed for this order.');
+    expect(orderRuleRemoved({ kind: 'diet' })).toBe(
+      "Diet for this order removed. Your profile's diet applies.",
+    );
+    expect(orderRuleRemoved({ kind: 'allergen', allergen: 'tree_nut' })).toBe(
+      'No longer avoiding tree nut for this order.',
+    );
   });
 });
 
@@ -688,6 +777,62 @@ describe('keeping the live order stream up', () => {
     server.follower.stop();
   });
 
+  it('a stream that ends straight after each first event is reopened with growing waits, not every second', async () => {
+    const server = standIn();
+    await server.wait(0);
+    for (const wait of [1000, 2000, 5000, 10_000]) {
+      server.write(statusEvent('PLACED:27', 'PLACED'));
+      await server.wait(0);
+      server.end();
+      const opened = server.openedAt.length;
+      await server.wait(wait - 1);
+      expect(server.openedAt).toHaveLength(opened);
+      await server.wait(1);
+      expect(server.openedAt).toHaveLength(opened + 1);
+    }
+    server.follower.stop();
+  });
+
+  it('gives up a request for the stream that gets no answer, and tries again', async () => {
+    const started = Date.now();
+    const openedAt: number[] = [];
+    const follower = followOrder({
+      // Never answers; ends only when it is given up.
+      open: (signal) => {
+        openedAt.push(Date.now() - started);
+        return new Promise<Response>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('given up')));
+        });
+      },
+      onOrder: () => undefined,
+      onBehind: () => undefined,
+      ask: () => undefined,
+    });
+    await vi.advanceTimersByTimeAsync(OPEN_LIMIT_MS - 1);
+    expect(openedAt).toEqual([0]);
+    await vi.advanceTimersByTimeAsync(1 + 1000);
+    expect(openedAt).toEqual([0, OPEN_LIMIT_MS + 1000]);
+
+    // The network is back: the request still waiting is given up and made again at once.
+    follower.retryNow();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(openedAt).toHaveLength(3);
+    follower.stop();
+  });
+
+  it('takes the "reconnecting" note down when it stops for good', async () => {
+    const server = standIn('unreachable');
+    await server.wait(12_000);
+    expect(server.behind).toEqual([true]);
+    // The order turns out not to be there any more: nothing is being reconnected.
+    server.answerWith(404);
+    await server.wait(10_000);
+    expect(server.behind).toEqual([true, false]);
+    const opened = server.openedAt.length;
+    await server.wait(60_000);
+    expect(server.openedAt).toHaveLength(opened);
+  });
+
   it('a refusal that is not about the person, such as too many open streams, is tried again too', async () => {
     const server = standIn(429);
     await server.wait(3000);
@@ -777,6 +922,22 @@ describe('keeping the live order stream up', () => {
     await server.wait(60_000);
     expect(server.openedAt).toEqual([0, 1000, 3000, 8000]);
     expect(server.asked).toEqual([10_000]);
+  });
+});
+
+describe('what a screen reader is told when a reply ends', () => {
+  it('reads the reply, or says that Genie stopped', () => {
+    expect(replyAnnouncement('Two dishes fit.', null)).toBe('Genie said: Two dishes fit.');
+    expect(replyAnnouncement('', null)).toBe('Genie has stopped.');
+  });
+
+  it('says that a reply failed, with the reason, instead of reading half a sentence as the answer', () => {
+    expect(replyAnnouncement('I found three dishes that', 'The assistant could not be reached.')).toBe(
+      'Genie said: I found three dishes that The reply stopped there. The assistant could not be reached.',
+    );
+    expect(replyAnnouncement('', 'The assistant could not be reached.')).toBe(
+      'Genie could not answer. The assistant could not be reached.',
+    );
   });
 });
 

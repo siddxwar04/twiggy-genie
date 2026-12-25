@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 
 import { ApiError, api, openOrderEvents } from '../lib/api.ts';
-import { type OrderRule, orderRuleName, orderRulePath, plural, rupees, STATUS_LABEL } from '../lib/format.ts';
+import {
+  type OrderRule,
+  orderRulePath,
+  orderRuleRemoved,
+  plural,
+  rupees,
+  STATUS_LABEL,
+} from '../lib/format.ts';
 import { followOrder } from '../lib/order-stream.ts';
 import type { Cart, Order, Review } from '../lib/types.ts';
 import { INITIAL_ORDER_STATE, isActive, orderReducer, quantityOf } from './order-state.ts';
@@ -302,7 +309,8 @@ export function useOrder(announce: (text: string) => void, alert: (text: string)
           type: 'cart',
           cart: await api<Cart>('DELETE', `/cart/constraints/${orderRulePath(rule)}`),
         });
-        announce(`${orderRuleName(rule)} removed for this order.`);
+        dispatch({ type: 'action-cleared' });
+        announce(orderRuleRemoved(rule));
       } catch (error) {
         dispatch({ type: 'action-failed', message: reasonOf(error) });
       }

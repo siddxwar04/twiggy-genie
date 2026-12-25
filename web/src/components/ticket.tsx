@@ -86,6 +86,11 @@ export function Ticket({
           <p className="text-ui text-ink-2">Nothing here yet. Ask Genie, or add a dish from any result.</p>
           <Removed order={order} />
           <Rules cart={cart} profile={profile} order={order} />
+          {order.state.actionError && (
+            <p className="mt-3 text-meta text-danger" role="alert">
+              {order.state.actionError}
+            </p>
+          )}
         </>
       ) : (
         <>
@@ -183,7 +188,7 @@ function Removed({ order }: { order: OrderApi }) {
   return (
     <p className="rounded-md bg-sunken px-3 py-2 text-meta text-ink-2">
       Removed {removed.name}.{' '}
-      <button type="button" className="font-medium text-genie underline" onClick={order.undoRemove}>
+      <button type="button" className="rule-link" onClick={order.undoRemove}>
         Undo
       </button>
     </p>
@@ -211,7 +216,7 @@ function Rules({ cart, profile, order }: { cart: Cart; profile: Profile; order: 
               {DIET_RULE[diet]}, said for this order.{' '}
               <button
                 type="button"
-                className="font-medium text-genie underline"
+                className="rule-link"
                 onClick={() => void order.removeOrderRule({ kind: 'diet' })}
               >
                 Go back to my profile's diet
@@ -229,7 +234,7 @@ function Rules({ cart, profile, order }: { cart: Cart; profile: Profile; order: 
                 No dish that lists {allergenName(allergen)}, said for this order.{' '}
                 <button
                   type="button"
-                  className="font-medium text-genie underline"
+                  className="rule-link"
                   onClick={() => void order.removeOrderRule({ kind: 'allergen', allergen })}
                 >
                   Stop avoiding {allergenName(allergen)} for this order
@@ -250,7 +255,7 @@ function Rules({ cart, profile, order }: { cart: Cart; profile: Profile; order: 
               for this order.{' '}
               <button
                 type="button"
-                className="font-medium text-genie underline"
+                className="rule-link"
                 onClick={() => void order.removeOrderRule({ kind: 'limit' })}
               >
                 Remove limit

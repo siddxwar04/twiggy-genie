@@ -15,6 +15,10 @@ export const FALLBACK_POLL_MS = 10_000;
  * connection is dead even though nothing has said so, which is common on a phone.
  */
 export const SILENCE_LIMIT_MS = 40_000;
+/** A request for the stream that has had no answer for this long is given up and made again. */
+export const OPEN_LIMIT_MS = 15_000;
+/** A stream that has stayed up this long is working; only then do retries start short again. */
+export const STEADY_AFTER_MS = 10_000;
 
 export type OrderStreamEvent =
   /** The order as it stands. `id` names what it shows; the same id means the same news. */
@@ -122,6 +126,9 @@ export function followOrder({ open, onOrder, onBehind, ask }: OrderFollowing): {
   let stopped = false;
   let request: AbortController | null = null;
   let failures = 0;
+  // False from a request being sent until its answer starts.
+  let answered = false;
+  let steady: Timer;
   let retry: Timer;
   let silence: Timer;
   // Runs from the first failure until the stream is back; when it fires, the fallback starts.
@@ -135,7 +142,11 @@ export function followOrder({ open, onOrder, onBehind, ask }: OrderFollowing): {
   };
 
   const streamIsBack = () => {
-    failures = 0;
+    // A stream that ends straight after each first event must not be reopened every second:
+    // the waits grow until one has stayed up for a while.
+    steady ??= setTimeout(() => {
+      failures = 0;
+    }, STEADY_AFTER_MS);
     stopFallback();
     onBehind(false);
   };
@@ -151,7 +162,10 @@ export function followOrder({ open, onOrder, onBehind, ask }: OrderFollowing): {
 
   /** One connection, from opening it to its end. */
   const read = async (signal: AbortSignal): Promise<StreamEnd> => {
+    // No answer at all is a dead connection too; without this the browser may wait minutes.
+    silence = setTimeout(() => request?.abort(), OPEN_LIMIT_MS);
     const response = await open(signal);
+    answered = true;
     if (response.status === 401) return 'signed-out';
     if (response.status === 404) return 'not-found';
     // Anything else that is not a stream (too many open, a server still starting) is tried again.
@@ -182,6 +196,7 @@ export function followOrder({ open, onOrder, onBehind, ask }: OrderFollowing): {
   const connect = async () => {
     if (stopped || request) return;
     clearTimeout(retry);
+    answered = false;
     request = new AbortController();
     let end: StreamEnd = 'dropped';
     try {
@@ -190,6 +205,8 @@ export function followOrder({ open, onOrder, onBehind, ask }: OrderFollowing): {
       // Could not be opened, broke off, or went silent: all are a dropped connection.
     }
     clearTimeout(silence);
+    clearTimeout(steady);
+    steady = undefined;
     // Lets go of a response that was left before its end.
     request.abort();
     request = null;
@@ -205,6 +222,8 @@ export function followOrder({ open, onOrder, onBehind, ask }: OrderFollowing): {
     // where the app signs the person out.
     stopped = true;
     stopFallback();
+    // Nothing is being reconnected any more, so the note that says so comes down.
+    onBehind(false);
     if (end === 'signed-out') ask();
   };
 
@@ -213,13 +232,16 @@ export function followOrder({ open, onOrder, onBehind, ask }: OrderFollowing): {
   return {
     retryNow: () => {
       failures = 0;
-      void connect();
+      // A request sent before the network came back may never be answered: start over.
+      if (request && !answered) request.abort();
+      else void connect();
     },
     stop: () => {
       stopped = true;
       request?.abort();
       clearTimeout(retry);
       clearTimeout(silence);
+      clearTimeout(steady);
       stopFallback();
     },
   };

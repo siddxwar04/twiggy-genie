@@ -42,10 +42,22 @@ export function orderRulePath(rule: OrderRule): string {
   return rule.kind === 'allergen' ? `allergens/${encodeURIComponent(rule.allergen)}` : rule.kind;
 }
 
-export function orderRuleName(rule: OrderRule): string {
-  if (rule.kind === 'limit') return 'Spending limit';
-  if (rule.kind === 'diet') return 'Diet said for this order';
-  return `Avoiding ${allergenName(rule.allergen)}`;
+/**
+ * What a screen reader is told when a reply ends. A reply that failed says so: the notice on
+ * screen is not read out by itself, and half a sentence alone would sound like the answer.
+ */
+export function replyAnnouncement(said: string, problem: string | null): string {
+  if (problem === null) return said === '' ? 'Genie has stopped.' : `Genie said: ${said}`;
+  return said === ''
+    ? `Genie could not answer. ${problem}`
+    : `Genie said: ${said} The reply stopped there. ${problem}`;
+}
+
+/** What is announced once the server has taken that rule back. */
+export function orderRuleRemoved(rule: OrderRule): string {
+  if (rule.kind === 'limit') return 'Spending limit removed for this order.';
+  if (rule.kind === 'diet') return "Diet for this order removed. Your profile's diet applies.";
+  return `No longer avoiding ${allergenName(rule.allergen)} for this order.`;
 }
 
 /**

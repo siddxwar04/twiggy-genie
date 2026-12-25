@@ -197,6 +197,24 @@
     }
   }
 
+  /* Takes back one rule of the order. On a line of its own under the rule, so that two of
+     them are never side by side under a thumb. */
+  .rule-link {
+    display: flex;
+    align-items: center;
+    min-height: 1.5rem;
+    color: var(--color-genie);
+    font-weight: 500;
+    text-align: left;
+    text-decoration: underline;
+    border-radius: 4px;
+  }
+  @media (pointer: coarse) {
+    .rule-link {
+      min-height: 2.75rem;
+    }
+  }
+
   .eyebrow {
     font-size: var(--text-small);
     line-height: var(--text-small--line-height);
