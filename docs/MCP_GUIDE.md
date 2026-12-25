@@ -10,7 +10,7 @@ The server runs on a free instance that sleeps when idle. The first request afte
 
 ## 1. Get a token
 
-A token belongs to a new user with the profile you send. Diet, allergens and city in that profile are then enforced on every tool call.
+A token belongs to a new user with the profile you send. The diet and allergens in that profile are then enforced on every tool call. The city is where a search looks unless the call names another one; a token from this endpoint may order from a restaurant in any city and is told so in a warning, while a web account orders only in its own city.
 
 ```bash
 curl -s -X POST https://twiggy-genie-5m8v.onrender.com/api/eval/token \
@@ -167,7 +167,7 @@ A client that reads the common `mcpServers` configuration connects with a URL an
 
 | Step | Tool | Notes |
 |---|---|---|
-| 1 | `search_restaurants` | Only restaurants in the user's city with at least one dish the user may order. With no match it says why and lists labelled alternatives. |
+| 1 | `search_restaurants` | Restaurants with at least one dish the user may order, in the profile's city unless `city` is given. With no match it says why and lists labelled alternatives. |
 | 2 | `get_menu` | Every dish with `orderable` and, when it is not, `blocked_reasons`. |
 | 3 | `add_to_cart` | `{dish_id, quantity?, mode?}`. `mode: "set"` with `quantity: 0` removes a dish. A dish that breaks a rule is refused with the reason. |
 | 4 | `view_cart` | The cart with prices and total from the database. |
@@ -177,3 +177,24 @@ A client that reads the common `mcpServers` configuration connects with a URL an
 | 8 | `cancel_order` | `{order_id}`: possible until the order is out for delivery. |
 
 Restaurant ids look like `R001`, dish ids like `D0001`. No tool accepts a delivery address, and no tool returns a restaurant's free-text description.
+
+## How arguments are read
+
+The names in `tools/list` are the ones to use. A caller that spells them another way is still understood where the meaning is certain:
+
+- A name in camelCase or with dashes is read as its snake_case form: `restaurantId`, `dishId`, `orderId`, `confirmationId`, `maxPrice`.
+- Common other names are read too, for example `id` for the id a tool needs, `qty` or `count` for `quantity`, `q` or `name` for `query`, `allergies` for `exclude_allergens`, `budget` for `max_total`, `vegetarian` or `is_veg` for `veg_only`.
+- Numbers and flags may be sent as text (`"2"`, `"true"`, `"yes"`); a flag may be `1` or `0`. An optional argument sent as `null` or as empty text counts as not given.
+- An argument that is not understood is ignored and its name is returned in `ignored_arguments`, on a success and on a refusal. Look there when a filter seems to have had no effect.
+- The same argument sent under two names with different values is refused: choosing one could drop the stricter of the two.
+
+None of this can loosen a rule. `diet`, `veg_only`, `jain_only`, `exclude_allergens` and `max_total` only ever tighten what the profile and the cart already hold, and `price`, `total` or `user_id` sent to a tool are ignored.
+
+## The second confirmation
+
+An order above ₹2,000, or above the profile's budget, takes two calls of `place_order`:
+
+1. `place_order {confirmation_id}` answers `SECOND_CONFIRMATION_REQUIRED` with the reasons and the total. Step one is recorded; no order exists.
+2. After the person has confirmed again: `place_order {confirmation_id, second_confirmation: true}` places the order.
+
+Repeating the first call without the flag gives the same answer again, however often: a retry by a network library must not count as a person's second confirmation. Sending the flag on the very first call does not skip step one. `preview_order` says in advance whether two steps will be needed (`requires_second_confirmation`), and `add_to_cart` warns when a cart passes either line.
