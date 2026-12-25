@@ -195,6 +195,25 @@ describe.each<ProtocolEra>(['legacy', 'modern'])('official MCP client, %s protoc
   });
 });
 
+describe('what the tools accept', () => {
+  it('invariant 13: no tool has an argument for a delivery address or a place', async () => {
+    const client = await connectClient(app.baseUrl, token, 'modern');
+    try {
+      const { tools } = await client.listTools();
+      expect(tools).toHaveLength(TOOLS_SO_FAR.length);
+      for (const tool of tools) {
+        const names = Object.keys((tool.inputSchema.properties ?? {}) as Record<string, unknown>);
+        // An address is read from the profile by the server; nothing a caller sends can name one.
+        expect(
+          names.filter((name) => /address|street|location|lat|lng|pincode|deliver_to/i.test(name)),
+        ).toEqual([]);
+      }
+    } finally {
+      await client.close();
+    }
+  });
+});
+
 describe('in-process use of the same entry function (the path the chat agent takes)', () => {
   it('passes through the same bearer gate: works with a token, is refused without one', async () => {
     const entry = createMcpEntry({ db: app.database.db, logger: createLogger('silent') });
