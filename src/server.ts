@@ -21,7 +21,12 @@ const database = openDatabase({
 await database.migrate();
 
 const model = config.openAiApiKey
-  ? createOpenAiModel({ apiKey: config.openAiApiKey, model: config.llmModel, baseUrl: config.openAiBaseUrl })
+  ? createOpenAiModel({
+      apiKey: config.openAiApiKey,
+      model: config.llmModel,
+      baseUrl: config.openAiBaseUrl,
+      requestsPerMinute: config.llmRequestsPerMinute,
+    })
   : null;
 const transcriber = config.openAiApiKey
   ? createOpenAiTranscriber({

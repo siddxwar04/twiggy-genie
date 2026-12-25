@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ModelError } from '../src/agent/model.ts';
 import { createOpenAiModel } from '../src/agent/openai-model.ts';
@@ -293,5 +293,62 @@ describe('the OpenAI client', () => {
         tools: [],
       }),
     ).rejects.toBeInstanceOf(ModelError);
+  });
+});
+
+describe('the limit on requests in one minute', () => {
+  afterEach(() => vi.useRealTimers());
+
+  const ANSWER = { choices: [{ message: { role: 'assistant', content: 'Hi' } }] };
+  const request = (signal?: AbortSignal) => ({
+    messages: [{ role: 'user' as const, text: 'hello' }],
+    tools: [],
+    signal,
+  });
+
+  it('lets requests through at once while there is room, and makes the next one wait until a minute has passed', async () => {
+    vi.useFakeTimers();
+    const { send, calls } = fakeFetch(200, ANSWER);
+    const model = createOpenAiModel({ apiKey: KEY, model: 'm', fetch: send, requestsPerMinute: 2 });
+
+    await model.complete(request());
+    await vi.advanceTimersByTimeAsync(10_000);
+    await model.complete(request());
+    expect(calls).toHaveLength(2);
+
+    let answered = false;
+    const third = model.complete(request()).then(() => {
+      answered = true;
+    });
+    // 30 seconds after the first request there is still no room.
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(calls).toHaveLength(2);
+    expect(answered).toBe(false);
+    // The first request is a minute old after 30 seconds more.
+    await vi.advanceTimersByTimeAsync(30_100);
+    await third;
+    expect(calls).toHaveLength(3);
+  });
+
+  it('a turn that is stopped while waiting for room ends with a ModelError and sends nothing', async () => {
+    vi.useFakeTimers();
+    const { send, calls } = fakeFetch(200, ANSWER);
+    const model = createOpenAiModel({ apiKey: KEY, model: 'm', fetch: send, requestsPerMinute: 1 });
+    await model.complete(request());
+
+    const stopper = new AbortController();
+    const waiting = model.complete(request(stopper.signal)).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(5_000);
+    stopper.abort();
+    const error = await waiting;
+    expect(error).toBeInstanceOf(ModelError);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('without the setting nothing waits', async () => {
+    const { send, calls } = fakeFetch(200, ANSWER);
+    const model = createOpenAiModel({ apiKey: KEY, model: 'm', fetch: send });
+    await Promise.all(Array.from({ length: 30 }, () => model.complete(request())));
+    expect(calls).toHaveLength(30);
   });
 });

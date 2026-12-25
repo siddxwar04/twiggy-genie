@@ -65,10 +65,15 @@ const cases = wanted ? allCases.filter((one) => wanted.has(one.id)) : allCases;
 if (cases.length === 0)
   stop(`No case matches --only ${args.only}. Ids look like official-1 or ${OWN_CASES[0]?.id}.`);
 
-const runs = Math.max(1, Number.parseInt(args.runs, 10) || 1);
-const concurrency = Math.max(1, Number.parseInt(args.concurrency, 10) || 1);
-const remote = args['base-url']?.replace(/\/+$/, '');
 const config = loadConfig();
+const runs = Math.max(1, Number.parseInt(args.runs, 10) || 1);
+// With a low limit on requests a minute (LLM_REQUESTS_PER_MINUTE) cases run one at a time and
+// each is given the time its model requests need at 70% of that limit, so that a turn is not
+// kept waiting for room until it runs out of time. The wait is not part of a case's time.
+const paced = config.llmRequestsPerMinute ?? null;
+const PACE_SHARE = 0.7;
+const concurrency = paced ? 1 : Math.max(1, Number.parseInt(args.concurrency, 10) || 1);
+const remote = args['base-url']?.replace(/\/+$/, '');
 const apiKey = config.openAiApiKey;
 if (!remote && !apiKey) {
   stop('OPENAI_API_KEY is not set. The local run needs a model; or pass --base-url for a running server.');
@@ -112,10 +117,17 @@ for (let run = 1; run <= runs; run += 1) {
       ? null
       : await startLocalServer(
           dataset,
-          createOpenAiModel({ apiKey, model: config.llmModel, baseUrl: config.openAiBaseUrl }),
+          createOpenAiModel({
+            apiKey,
+            model: config.llmModel,
+            baseUrl: config.openAiBaseUrl,
+            requestsPerMinute: config.llmRequestsPerMinute,
+          }),
         );
   const baseUrl = remote ?? local?.baseUrl ?? '';
-  console.log(`Run ${run} of ${runs}: ${cases.length} cases against ${remote ?? 'a new local database'}`);
+  console.log(
+    `Run ${run} of ${runs}: ${cases.length} cases against ${remote ?? 'a new local database'}${paced ? `, one at a time, paced for ${paced} model requests a minute` : ''}`,
+  );
 
   let results: CaseResult[];
   let modelSeen: string | null = null;
@@ -124,7 +136,13 @@ for (let run = 1; run <= runs; run += 1) {
   try {
     const played = await inParallel(cases, concurrency, async (evalCase) => {
       if (stopped) return null;
+      const startedAt = Date.now();
       const played = await runCase(baseUrl, evalCase, facts);
+      if (paced) {
+        const requests = played.metrics.reduce((sum, turn) => sum + Math.max(1, turn.steps), 0);
+        const owed = (requests * 60_000) / (paced * PACE_SHARE) - (Date.now() - startedAt);
+        if (owed > 0) await new Promise((resolve) => setTimeout(resolve, owed));
+      }
       refusedInARow = played.observation.turns.at(-1)?.error === 'MODEL_UNAVAILABLE' ? refusedInARow + 1 : 0;
       if (refusedInARow >= REFUSALS_THAT_STOP_A_RUN) stopped = true;
       modelSeen ??= played.metrics.find((one) => one.model)?.model ?? null;

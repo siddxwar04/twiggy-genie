@@ -24,6 +24,13 @@ export interface OpenAiModelOptions {
   fetch?: typeof fetch;
   /** How long to wait before the one second try. Shortened in tests. */
   retryWaitMs?: number;
+  /**
+   * The provider's limit on requests in one minute, when it has a low one. A request that
+   * would pass it waits for room, so a busy minute makes a turn slower and does not fail it.
+   */
+  requestsPerMinute?: number;
+  /** The clock, replaced in tests. */
+  now?: () => number;
 }
 
 // A busy moment at the provider (a refused connection, a 429 or a 5xx) often passes within a
@@ -53,6 +60,29 @@ function pause(ms: number, signal: AbortSignal | undefined): Promise<boolean> {
     }, ms);
     signal?.addEventListener('abort', stop, { once: true });
   });
+}
+
+const ONE_MINUTE_MS = 60_000;
+
+/**
+ * Keeps the requests of this process within `perMinute` in any one minute. The returned
+ * function waits until there is room and then counts the request; it answers false when the
+ * turn was stopped while waiting.
+ */
+function requestPacer(perMinute: number, now: () => number) {
+  const sentAt: number[] = [];
+  return async (signal: AbortSignal | undefined): Promise<boolean> => {
+    for (;;) {
+      const time = now();
+      while (sentAt.length > 0 && time - (sentAt[0] as number) >= ONE_MINUTE_MS) sentAt.shift();
+      if (sentAt.length < perMinute) {
+        sentAt.push(time);
+        return true;
+      }
+      // Room appears when the oldest counted request is a minute old.
+      if (!(await pause(ONE_MINUTE_MS - (time - (sentAt[0] as number)) + 50, signal))) return false;
+    }
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -124,6 +154,9 @@ function readCount(value: unknown): number {
 export function createOpenAiModel(options: OpenAiModelOptions): ChatModel {
   const send = options.fetch ?? fetch;
   const endpoint = `${(options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '')}/chat/completions`;
+  const room = options.requestsPerMinute
+    ? requestPacer(options.requestsPerMinute, options.now ?? Date.now)
+    : null;
 
   return {
     name: options.model,
@@ -153,6 +186,9 @@ export function createOpenAiModel(options: OpenAiModelOptions): ChatModel {
 
       let response: Response | null = null;
       for (const lastTry of [false, true]) {
+        if (room && !(await room(request.signal))) {
+          throw new ModelError('The model provider could not be reached.', { retryable: true });
+        }
         try {
           response = await ask();
         } catch {
