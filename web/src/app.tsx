@@ -148,23 +148,47 @@ function Shop({
     else ticketTitle.current?.focus();
   }, [placedId]);
 
+  const storedPoint = profile.location;
   const saveProfile = useCallback(
     async (values: ProfileValues) => {
-      const result = await api<{ profile: Profile; removed_from_cart?: { name: string }[] }>(
-        'PATCH',
-        '/profile',
-        values,
-      );
-      onProfile(result.profile);
+      type Saved = {
+        profile: Profile;
+        removed_from_cart?: { name: string }[];
+        delivery_point_removed?: boolean;
+      };
+      const { location, ...rest } = values;
+      let result = await api<Saved>('PATCH', '/profile', rest);
       const removed = result.removed_from_cart ?? [];
+      // The server drops a stored point that is not in the newly chosen city, and says so.
+      let pointDropped = result.delivery_point_removed === true;
+
+      // The delivery point travels on its own, and only when it was changed in the form: a
+      // point the server will not take must not stop the rest of the profile from being saved.
+      let pointProblem: string | null = null;
+      const pointChanged = location?.lat !== storedPoint?.lat || location?.lng !== storedPoint?.lng;
+      if (pointChanged) {
+        try {
+          result = await api<Saved>('PATCH', '/profile', { location });
+          pointDropped = false;
+        } catch (error) {
+          pointProblem = error instanceof Error ? error.message : 'The delivery point was not saved.';
+        }
+      }
+
+      onProfile(result.profile);
+      const saved = pointDropped
+        ? `Profile saved. Your delivery point was removed because it is not in ${result.profile.city ?? 'your city'}.`
+        : 'Profile saved.';
       if (removed.length > 0) {
         setAlertText(
-          `Profile saved. Removed from your order because it no longer fits: ${removed.map((item) => item.name).join(', ')}.`,
+          `${saved} Removed from your order because it no longer fits: ${removed.map((item) => item.name).join(', ')}.`,
         );
-      } else setOrderNews('Profile saved.');
+      } else if (pointDropped) setAlertText(saved);
+      else setOrderNews(saved);
       await order.refreshCart();
+      return { location: result.profile.location, pointProblem };
     },
-    [onProfile, order.refreshCart],
+    [onProfile, order.refreshCart, storedPoint],
   );
 
   return (

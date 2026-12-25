@@ -102,6 +102,10 @@ export const users = pgTable(
     passwordHash: text('password_hash'),
     address: text('address'),
     city: text('city').$type<City>(),
+    // Where deliveries go, for the travel part of an estimate. Optional, and rounded to three
+    // decimal places before it is stored (see roundDeliveryPoint in src/policy/eta.ts).
+    deliveryLat: doublePrecision('delivery_lat'),
+    deliveryLng: doublePrecision('delivery_lng'),
     diet: text('diet').$type<Diet>().notNull(),
     allergens: text('allergens').array().$type<Allergen[]>().notNull().default(emptyTextArray),
     // Allergens the user named that the catalogue does not track; they block ordering.
@@ -116,6 +120,11 @@ export const users = pgTable(
     check('users_diet_check', sql`${table.diet} in (${sqlList(DIETS)})`),
     check('users_allergens_check', sql`${table.allergens} <@ array[${sqlList(ALLERGENS)}]::text[]`),
     check('users_budget_check', sql`${table.budget} is null or ${table.budget} > 0`),
+    // A point is two numbers or nothing: half a point could not be used for anything.
+    check(
+      'users_delivery_point_check',
+      sql`(${table.deliveryLat} is null) = (${table.deliveryLng} is null) and (${table.deliveryLat} is null or (${table.deliveryLat} between -90 and 90 and ${table.deliveryLng} between -180 and 180))`,
+    ),
   ],
 );
 

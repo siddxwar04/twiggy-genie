@@ -13,6 +13,8 @@ export interface Profile {
   diet: Diet;
   allergens: string[];
   budget: number | null;
+  /** The delivery point, if the person shared one. The server keeps it rounded to about 100 m. */
+  location: { lat: number; lng: number } | null;
 }
 
 export interface CartItem {
@@ -100,6 +102,8 @@ export interface Review {
   items: CartItem[];
   total: number;
   eta_minutes: number;
+  /** The server's sentence on where the estimate was measured to. */
+  eta_basis?: string;
   checks: Checks;
   requires_second_confirmation: boolean;
   second_confirmation_reasons: string[];

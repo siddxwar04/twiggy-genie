@@ -5,7 +5,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { type Dataset, parseDataset } from '../src/catalog/dataset.ts';
 import { importDataset } from '../src/catalog/import.ts';
-import { centroid, etaMinutes } from '../src/policy/eta.ts';
+import {
+  centroid,
+  ETA_BASIS,
+  ETA_BASIS_DELIVERY_POINT,
+  etaMinutes,
+  type Position,
+  roundDeliveryPoint,
+} from '../src/policy/eta.ts';
 import { dietAllows } from '../src/policy/rules.ts';
 import { CITIES, DIETS } from '../src/policy/vocabulary.ts';
 import { FIXTURE, fixtureCopy } from './fixtures/catalogue.ts';
@@ -583,5 +590,92 @@ describe.skipIf(!hasDataset)('search_restaurants on the real dataset', () => {
       const text = JSON.stringify(result);
       for (const restaurant of dataset.restaurants) expect(text).not.toContain(restaurant.description);
     }
+  });
+});
+
+describe('search_restaurants with a delivery point in the profile', () => {
+  // Both points are in Bengaluru: one beside R901, one beside R902, about 5 km apart.
+  const NEAR_R901 = { lat: 12.9721, lng: 77.5949 };
+  const NEAR_R902 = { lat: 12.9349, lng: 77.6251 };
+  const row = (id: string) => {
+    const found = FIXTURE.restaurants.find((restaurant) => restaurant.id === id);
+    if (!found) throw new Error(`no fixture restaurant ${id}`);
+    return found;
+  };
+  const bengaluruCentre = (): Position => {
+    const centre = centroid(FIXTURE.restaurants.filter((restaurant) => restaurant.city === 'Bengaluru'));
+    if (!centre) throw new Error('no centre');
+    return centre;
+  };
+  /** restaurant id → the estimate its row shows. Every fixture dish takes 15 minutes to prepare. */
+  const etas = (result: Json): Record<string, number> =>
+    Object.fromEntries(result.restaurants.map((restaurant: Json) => [restaurant.id, restaurant.eta_minutes]));
+  const expected = (destination: Position) => ({
+    R901: etaMinutes(15, row('R901'), destination),
+    R902: etaMinutes(15, row('R902'), destination),
+  });
+
+  it('gives two customers of one city, at different points, different estimates for the same dishes', async () => {
+    const first = await search({ ...NONVEG, ...NEAR_R901 });
+    const second = await search({ ...NONVEG, ...NEAR_R902 });
+
+    expect(etas(first)).toEqual(expected(roundDeliveryPoint(NEAR_R901)));
+    expect(etas(second)).toEqual(expected(roundDeliveryPoint(NEAR_R902)));
+    // Each is quickest from the restaurant next door and slower from the one across town.
+    expect(etas(first).R901).toBe(16);
+    expect(etas(second).R902).toBe(16);
+    expect(etas(first).R902).toBeGreaterThan(25);
+    expect(etas(second).R901).toBeGreaterThan(25);
+
+    // The dish rows carry the same number as their restaurant row.
+    for (const result of [first, second]) {
+      for (const restaurant of result.restaurants as Json[]) {
+        for (const dish of restaurant.matching_dishes as Json[]) {
+          expect(dish.eta_minutes).toBe(restaurant.eta_minutes);
+        }
+      }
+      expect(result.eta_basis).toBe(ETA_BASIS_DELIVERY_POINT);
+    }
+  });
+
+  it('gives a customer without a point the estimate to the centre of the city, as before', async () => {
+    const result = await search(NONVEG);
+    expect(etas(result)).toEqual(expected(bengaluruCentre()));
+    expect(etas(result)).not.toEqual(expected(roundDeliveryPoint(NEAR_R902)));
+    expect(result.eta_basis).toBe(ETA_BASIS);
+  });
+
+  it('filters by max_eta_minutes on the very number the rows show', async () => {
+    // Twenty minutes separates the two restaurants for both customers, in opposite ways.
+    const withPoint = await search({ ...NONVEG, ...NEAR_R902 }, { max_eta_minutes: 20 });
+    const withoutPoint = await search(NONVEG, { max_eta_minutes: 20 });
+    expect(ids(withPoint)).toEqual(['R902']);
+    expect(ids(withoutPoint)).toEqual(['R901']);
+    for (const result of [withPoint, withoutPoint]) {
+      for (const restaurant of result.restaurants as Json[]) {
+        expect(restaurant.eta_minutes).toBeLessThanOrEqual(20);
+      }
+    }
+
+    // At exactly the estimate a row shows the row stays; one minute less and it is gone.
+    const shown = etas(await search({ ...NONVEG, ...NEAR_R902 })).R901 as number;
+    expect(ids(await search({ ...NONVEG, ...NEAR_R902 }, { max_eta_minutes: shown }))).toContain('R901');
+    const tighter = await search({ ...NONVEG, ...NEAR_R902 }, { max_eta_minutes: shown - 1 });
+    expect(ids(tighter)).not.toContain('R901');
+  });
+
+  it('measures to the centre of the other city when the search leaves the city of the point', async () => {
+    const result = await search({ ...NONVEG, ...NEAR_R901 }, { city: 'Mumbai' });
+    expect(ids(result)).toEqual(['R904']);
+    // R904 is the only restaurant in Mumbai, so the centre of Mumbai is its own position.
+    expect(result.restaurants[0].eta_minutes).toBe(15);
+    expect(result.eta_basis).toBe(ETA_BASIS);
+  });
+
+  it('uses the point of a web account in the same way', async () => {
+    const token = await registerWebUser({ diet: 'nonveg', city: 'Bengaluru', location: NEAR_R902 });
+    const result = (await callToolRaw(app.baseUrl, token, 'search_restaurants')).structuredContent as Json;
+    expect(etas(result)).toEqual(expected(roundDeliveryPoint(NEAR_R902)));
+    expect(result.eta_basis).toBe(ETA_BASIS_DELIVERY_POINT);
   });
 });

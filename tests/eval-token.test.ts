@@ -1,8 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { hashToken } from '../src/auth/tokens.ts';
+import { importDataset } from '../src/catalog/import.ts';
 import { authTokens, users } from '../src/db/schema.ts';
-import { callToolRaw, EXAMPLE_PROFILE, startTestApp, type TestApp } from './helpers/test-app.ts';
+import { fixtureCopy } from './fixtures/catalogue.ts';
+import { callToolRaw, EXAMPLE_PROFILE, type Json, startTestApp, type TestApp } from './helpers/test-app.ts';
 
 let app: TestApp;
 beforeAll(async () => {
@@ -211,6 +213,127 @@ describe('POST /api/eval/token', () => {
     expect(misKeyed.structuredContent.warnings[0].details.notes).toEqual([
       expect.stringMatching(/budget was not understood/),
       expect.stringMatching(/no diet or allergens field was recognised.*vegetarian/),
+    ]);
+  });
+});
+
+describe('POST /api/eval/token with a delivery point', () => {
+  // The fixture has restaurants in Bengaluru and Mumbai and none in Pune.
+  beforeAll(async () => {
+    await importDataset(app.database.db, fixtureCopy());
+  });
+
+  const BENGALURU = { diet: 'veg', allergens: [], city: 'Bengaluru', budget: 500 };
+
+  /** Mints a token and reads back what the profile holds and what every tool result warns about. */
+  async function minted(body: unknown) {
+    const response = await post(JSON.stringify(body));
+    const text = await response.text();
+    expect(response.status, `${JSON.stringify(body)} → ${text}`).toBe(200);
+    const answer = JSON.parse(text) as Json;
+    expect(Object.keys(answer)).toEqual(['token']);
+    const profile = await fetch(`${app.baseUrl}/api/profile`, {
+      headers: { authorization: `Bearer ${answer.token}` },
+    });
+    const cart = await callToolRaw(app.baseUrl, answer.token, 'view_cart');
+    expect(cart.structuredContent.ok).toBe(true);
+    return {
+      location: ((await profile.json()) as Json).profile.location as Json | null,
+      city: cart.structuredContent.profile.city as string | null,
+      warnings: cart.structuredContent.warnings as Json[],
+    };
+  }
+
+  it.each([
+    ['lat and lng', { lat: 12.97163, lng: 77.59457 }],
+    ['latitude and longitude', { latitude: 12.97163, longitude: 77.59457 }],
+    ['a location object', { location: { lat: 12.97163, lng: 77.59457 } }],
+    ['a location object with the long names', { location: { latitude: 12.97163, longitude: 77.59457 } }],
+    ['keys in another letter case', { Lat: 12.97163, LNG: 77.59457 }],
+    ['numbers sent as text', { lat: '12.97163', lng: ' 77.59457 ' }],
+  ])('accepts %s, stores the point rounded, and has nothing to warn about', async (_label, point) => {
+    const result = await minted({ ...BENGALURU, ...point });
+    expect(result.location).toEqual({ lat: 12.972, lng: 77.595 });
+    expect(result.city).toBe('Bengaluru');
+    expect(result.warnings).toEqual([]);
+  });
+
+  it('still reads "location" as the city when it is text, and takes the point from lat and lng beside it', async () => {
+    const result = await minted({ diet: 'veg', location: 'Bombay', lat: 19.07, lng: 72.88 });
+    expect(result.city).toBe('Mumbai');
+    expect(result.location).toEqual({ lat: 19.07, lng: 72.88 });
+  });
+
+  it('finds the point inside a wrapped profile', async () => {
+    const result = await minted({ profile: { ...BENGALURU, lat: 12.9, lng: 77.6 } });
+    expect(result.location).toEqual({ lat: 12.9, lng: 77.6 });
+  });
+
+  it.each([
+    ['a latitude that is a word', { lat: 'north', lng: 77.6 }, /not understood/],
+    ['a latitude out of range', { lat: 91, lng: 77.6 }, /not understood/],
+    ['a longitude out of range', { lat: 12.9, lng: 181 }, /not understood/],
+    ['a latitude alone', { lat: 12.9 }, /not understood/],
+    ['a longitude alone', { longitude: 77.6 }, /not understood/],
+    ['a list where a number belongs', { lat: [12.9, 13], lng: 77.6 }, /not understood/],
+    ['an object where a number belongs', { location: { lat: {}, lng: 77.6 } }, /not understood/],
+    ['true and false', { lat: true, lng: false }, /not understood/],
+    ['a number too large to be one', { lat: '1e400', lng: '77.6' }, /not understood/],
+    ['the latitude stated twice', { lat: 12.9, latitude: 12.95, lng: 77.6 }, /not understood/],
+    [
+      'a point in another city',
+      { lat: 19.076, lng: 72.8777 },
+      /more than 60 km from the centre of Bengaluru/,
+    ],
+    ['a point at 0, 0', { lat: 0, lng: 0 }, /more than 60 km from the centre of Bengaluru/],
+  ])('ignores %s, says so on every result, and never answers 4xx', async (_label, point, note) => {
+    const result = await minted({ ...BENGALURU, ...point });
+    expect(result.location).toBeNull();
+    expect(result.city).toBe('Bengaluru');
+    expect(result.warnings).toEqual([
+      expect.objectContaining({
+        code: 'PROFILE_ADJUSTED',
+        details: { notes: [expect.stringMatching(note)] },
+      }),
+    ]);
+  });
+
+  it('ignores a point sent without a city, and one for a city with no restaurants', async () => {
+    const noCity = await minted({ diet: 'veg', allergens: [], lat: 12.9, lng: 77.6 });
+    expect(noCity.location).toBeNull();
+    expect(noCity.warnings[0]?.details.notes).toEqual([expect.stringMatching(/sent without a city/)]);
+
+    const pune = await minted({ diet: 'veg', allergens: [], city: 'Pune', lat: 18.52, lng: 73.86 });
+    expect(pune.location).toBeNull();
+    expect(pune.warnings[0]?.details.notes).toEqual([
+      expect.stringMatching(/no restaurant is listed in Pune/),
+    ]);
+  });
+
+  it('treats empty coordinates as no point at all, with nothing to warn about', async () => {
+    for (const point of [
+      { lat: null, lng: null },
+      { lat: '', lng: '' },
+      { location: {} },
+      { location: null },
+    ]) {
+      const result = await minted({ ...BENGALURU, ...point });
+      expect(result.location).toBeNull();
+      expect(result.warnings).toEqual([]);
+    }
+  });
+
+  it('does not report the coordinates as ignored fields when a safety field is missing', async () => {
+    const result = await minted({ city: 'Bengaluru', budget: 500, lat: 12.9, lng: 77.6 });
+    expect(result.location).toEqual({ lat: 12.9, lng: 77.6 });
+    expect(result.warnings).toEqual([]);
+  });
+
+  it('keeps the other notes when a point is ignored too', async () => {
+    const result = await minted({ diet: 'vegan', city: 'Bengaluru', lat: 'x', lng: 'y' });
+    expect(result.warnings[0]?.details.notes).toEqual([
+      expect.stringMatching(/vegan/),
+      expect.stringMatching(/delivery point was not understood/),
     ]);
   });
 });

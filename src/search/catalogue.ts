@@ -2,7 +2,14 @@ import { asc, eq, inArray } from 'drizzle-orm';
 
 import type { Db } from '../db/client.ts';
 import { dishes, restaurants } from '../db/schema.ts';
-import { centroid, etaMinutes, type Position } from '../policy/eta.ts';
+import {
+  centroid,
+  type DeliveryCustomer,
+  type DeliveryDestination,
+  deliveryDestination,
+  etaMinutes,
+  type Position,
+} from '../policy/eta.ts';
 import type { DishFacts } from '../policy/rules.ts';
 import type { Allergen, City, VegType } from '../policy/vocabulary.ts';
 
@@ -97,8 +104,10 @@ export async function loadDishes(db: Db, dishIds: readonly string[]): Promise<Di
 }
 
 /**
- * The assumed delivery point of each city: the average position of its restaurants.
- * It is worked out from the catalogue itself, so it needs no table and cannot go stale.
+ * The centre of each city: the average position of its restaurants. It is where an estimate
+ * is measured to when the customer has no delivery point there, and what a delivery point
+ * is checked against. It is worked out from the catalogue itself, so it needs no table and
+ * cannot go stale.
  */
 export async function loadCityCentres(db: Db): Promise<Map<City, Position>> {
   const rows = await db
@@ -114,13 +123,22 @@ export async function loadCityCentres(db: Db): Promise<Map<City, Position>> {
   return centres;
 }
 
-/** A dish's estimate. A restaurant always has a centre for its own city; the fallback is the restaurant itself. */
+/** Where an estimate for this restaurant and this customer is measured to (see deliveryDestination). */
+export function destinationFor(
+  restaurant: RestaurantRecord,
+  customer: DeliveryCustomer,
+  centres: Map<City, Position>,
+): DeliveryDestination {
+  return deliveryDestination(restaurant, customer, centres.get(restaurant.city) ?? null);
+}
+
+/** A dish's estimate: its preparation time plus travel from its restaurant to the destination. */
 export function dishEta(
   dish: DishRecord,
   restaurant: RestaurantRecord,
-  centres: Map<City, Position>,
+  destination: DeliveryDestination,
 ): number {
-  return etaMinutes(dish.prepMinutes, restaurant, centres.get(restaurant.city) ?? restaurant);
+  return etaMinutes(dish.prepMinutes, restaurant, destination.point);
 }
 
 /** How a restaurant appears in every result. There is no description here, on purpose. */

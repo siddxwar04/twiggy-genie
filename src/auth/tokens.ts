@@ -4,6 +4,7 @@ import { and, eq, gt } from 'drizzle-orm';
 
 import type { Db } from '../db/client.ts';
 import { authTokens, users } from '../db/schema.ts';
+import type { Position } from '../policy/eta.ts';
 import type { Allergen, City, Diet, TokenKind } from '../policy/vocabulary.ts';
 
 const TOKEN_PREFIX = 'tg_';
@@ -22,7 +23,31 @@ export interface AuthUser {
   profileNotes: string | null;
   city: City | null;
   budget: number | null;
+  /** The delivery point of the profile, if the user set one. It is never logged. */
+  location: Position | null;
 }
+
+/** The two stored coordinates as one point; the database keeps both or neither. */
+export function deliveryPointOf(row: {
+  deliveryLat: number | null;
+  deliveryLng: number | null;
+}): Position | null {
+  return row.deliveryLat === null || row.deliveryLng === null
+    ? null
+    : { lat: row.deliveryLat, lng: row.deliveryLng };
+}
+
+/** The columns that make up the profile part of an `AuthUser`. */
+const profileColumns = {
+  diet: users.diet,
+  allergens: users.allergens,
+  unknownAllergens: users.unknownAllergens,
+  profileNotes: users.profileNotes,
+  city: users.city,
+  budget: users.budget,
+  deliveryLat: users.deliveryLat,
+  deliveryLng: users.deliveryLng,
+};
 
 /** 32 random bytes are unguessable; no signature or payload is needed. */
 export function generateToken(): string {
@@ -65,39 +90,22 @@ export function parseBearer(header: string | null | undefined): string | null {
  * here cannot be older than the last profile change that finished.
  */
 export async function currentProfile(db: Db, user: AuthUser): Promise<AuthUser> {
-  const [row] = await db
-    .select({
-      diet: users.diet,
-      allergens: users.allergens,
-      unknownAllergens: users.unknownAllergens,
-      profileNotes: users.profileNotes,
-      city: users.city,
-      budget: users.budget,
-    })
-    .from(users)
-    .where(eq(users.id, user.id))
-    .limit(1);
+  const [row] = await db.select(profileColumns).from(users).where(eq(users.id, user.id)).limit(1);
   if (!row) throw new Error('the authenticated user has no row');
-  return { ...user, ...row };
+  const { deliveryLat, deliveryLng, ...profile } = row;
+  return { ...user, ...profile, location: deliveryPointOf({ deliveryLat, deliveryLng }) };
 }
 
 /** Returns the caller for a valid, unexpired token, or null. One query, by primary key. */
 export async function authenticate(db: Db, token: string | null): Promise<AuthUser | null> {
   if (!token?.startsWith(TOKEN_PREFIX)) return null;
-  const rows = await db
-    .select({
-      id: users.id,
-      tokenKind: authTokens.kind,
-      diet: users.diet,
-      allergens: users.allergens,
-      unknownAllergens: users.unknownAllergens,
-      profileNotes: users.profileNotes,
-      city: users.city,
-      budget: users.budget,
-    })
+  const [row] = await db
+    .select({ id: users.id, tokenKind: authTokens.kind, ...profileColumns })
     .from(authTokens)
     .innerJoin(users, eq(users.id, authTokens.userId))
     .where(and(eq(authTokens.tokenHash, hashToken(token)), gt(authTokens.expiresAt, new Date())))
     .limit(1);
-  return rows[0] ?? null;
+  if (!row) return null;
+  const { deliveryLat, deliveryLng, ...user } = row;
+  return { ...user, location: deliveryPointOf({ deliveryLat, deliveryLng }) };
 }

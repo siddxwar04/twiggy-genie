@@ -13,6 +13,7 @@ import { type Logger, requestContext } from '../logger.ts';
 import type { Tool } from '../mcp/define-tool.ts';
 import { createMcpEntry } from '../mcp/entry.ts';
 import { accountRoutes, webAccountOnly } from './account-routes.ts';
+import { type AuthLimits, createAuthLimits } from './auth-limits.ts';
 import { chatRoutes } from './chat-routes.ts';
 import { commerceRoutes } from './commerce-routes.ts';
 import { parseLooseBody } from './loose-body.ts';
@@ -35,6 +36,8 @@ export interface AppDeps {
   transcriber?: Transcriber | null;
   /** The folder holding the built web app (index.html and assets). Without it only the API is served. */
   webDir?: string;
+  /** The limits on sign-ins and registrations. Default: the real ones; tests pass their own. */
+  authLimits?: AuthLimits;
 }
 
 const CORS_HEADERS =
@@ -124,7 +127,10 @@ export function createApp(deps: AppDeps): { app: Express; close(): Promise<void>
     res.status(200).json({ token });
   });
 
-  app.use('/api', accountRoutes(database.db));
+  app.use(
+    '/api',
+    accountRoutes(database.db, { limits: deps.authLimits ?? createAuthLimits(), now: settings.now }),
+  );
   app.use('/api', commerceRoutes(database.db, settings, logger));
   // The chat reaches the shop through `mcp`, the same entry function that serves POST /mcp.
   app.use(

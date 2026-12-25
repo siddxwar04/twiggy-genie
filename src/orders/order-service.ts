@@ -25,12 +25,17 @@ import {
   totalOf,
   withinStatedLimit,
 } from '../policy/budget.ts';
-import { ETA_BASIS, etaMinutes } from '../policy/eta.ts';
+import { etaMinutes } from '../policy/eta.ts';
 import { canCancel, type OrderSettings, scheduleOrder, statusAt, timelineAt } from '../policy/lifecycle.ts';
 import type { ConstraintRequest } from '../policy/requested-constraints.ts';
 import { type Constraints, effectiveConstraints, orderBlockReasons } from '../policy/rules.ts';
 import { ALLERGENS } from '../policy/vocabulary.ts';
-import { loadCityCentres, loadRestaurant, type RestaurantRecord } from '../search/catalogue.ts';
+import {
+  destinationFor,
+  loadCityCentres,
+  loadRestaurant,
+  type RestaurantRecord,
+} from '../search/catalogue.ts';
 
 // Ordering: preview, place, track, cancel.
 //
@@ -103,6 +108,8 @@ interface CheckedCart {
   total: number;
   prepMinutes: number;
   eta: number;
+  /** The sentence that says where the estimate was measured to. */
+  etaBasis: string;
   secondConfirmation: SecondConfirmationReason[];
 }
 
@@ -162,7 +169,9 @@ async function checkCart(
     });
   }
 
-  const centre = (await loadCityCentres(tx)).get(restaurant.city) ?? restaurant;
+  // The same rule as search and the menu, with the delivery point the profile holds now:
+  // `user` was read inside this transaction.
+  const destination = destinationFor(restaurant, user, await loadCityCentres(tx));
   const prepMinutes = Math.max(...lines.map((line) => line.dish.prepMinutes));
   return {
     lines,
@@ -170,7 +179,8 @@ async function checkCart(
     total,
     prepMinutes,
     // The slowest dish decides when the whole order can leave.
-    eta: etaMinutes(prepMinutes, restaurant, centre),
+    eta: etaMinutes(prepMinutes, restaurant, destination.point),
+    etaBasis: destination.basis,
     secondConfirmation: secondConfirmationReasons(total, user.budget),
   };
 }
@@ -244,7 +254,7 @@ export async function previewOrder(
     total: checked.total,
     currency: 'INR' as const,
     eta_minutes: checked.eta,
-    eta_basis: ETA_BASIS,
+    eta_basis: checked.etaBasis,
     cart_version: preview.cartVersion,
     // What was checked. "no_listed_allergen_conflict" means what it says: no dish lists one
     // of the allergens to avoid. It is not a guarantee about how the food is prepared.

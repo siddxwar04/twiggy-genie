@@ -285,6 +285,7 @@ describe('what the order ticket shows', () => {
     const profile: Profile = {
       email: 'person@example.com',
       address: null,
+      location: null,
       city: 'Pune',
       diet: 'eggetarian',
       allergens: ['peanut'],

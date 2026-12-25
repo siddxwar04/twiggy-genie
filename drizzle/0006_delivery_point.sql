@@ -1,0 +1,3 @@
+ALTER TABLE "users" ADD COLUMN "delivery_lat" double precision;--> statement-breakpoint
+ALTER TABLE "users" ADD COLUMN "delivery_lng" double precision;--> statement-breakpoint
+ALTER TABLE "users" ADD CONSTRAINT "users_delivery_point_check" CHECK (("users"."delivery_lat" is null) = ("users"."delivery_lng" is null) and ("users"."delivery_lat" is null or ("users"."delivery_lat" between -90 and 90 and "users"."delivery_lng" between -180 and 180)));

@@ -1,4 +1,4 @@
-import express, { type RequestHandler, type Response, Router } from 'express';
+import express, { type Request, type RequestHandler, type Response, Router } from 'express';
 import { z } from 'zod';
 
 import { getProfile, logIn, logOut, registerAccount, updateProfile } from '../auth/accounts.ts';
@@ -6,6 +6,7 @@ import { type AuthUser, authenticate, parseBearer } from '../auth/tokens.ts';
 import type { Db } from '../db/client.ts';
 import { AppError } from '../errors.ts';
 import { ALLERGENS, CITIES, DIETS } from '../policy/vocabulary.ts';
+import type { AuthLimits } from './auth-limits.ts';
 
 // REST routes for web accounts. Each route validates its input here, at the edge, and
 // hands typed values to the account service. No rule about who may do what lives here
@@ -45,6 +46,9 @@ const profileSchema = z.object({
     // Each allergen once, in the vocabulary's order.
     .transform((list) => ALLERGENS.filter((allergen) => list.includes(allergen))),
   budget: z.number().int().min(1).max(10_000_000).nullable(),
+  // Only the shape and the ranges are checked here. Whether the point lies in the profile's
+  // city needs the catalogue, so the account service decides that.
+  location: z.object({ lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180) }).nullable(),
 });
 
 const registerSchema = credentialsSchema.extend(profileSchema.partial().shape);
@@ -100,18 +104,63 @@ export const webAccountOnly: RequestHandler = (_req, res, next) => {
   next();
 };
 
-export function accountRoutes(db: Db): Router {
+export interface AccountRouteDeps {
+  /** Slows down repeated sign-ins and registrations (see auth-limits.ts). */
+  limits: AuthLimits;
+  now: () => Date;
+}
+
+/**
+ * The address the request came from. The app trusts exactly one proxy hop (see app.ts), so
+ * this is the address that hop reports, not a header the client can set to anything.
+ */
+function clientAddress(req: Request): string {
+  return req.ip ?? 'unknown';
+}
+
+/** Answers 429 with a Retry-After header when a limiter says to wait; otherwise does nothing. */
+function refuseWhileLimited(res: Response, waitSeconds: number, message: string): void {
+  if (waitSeconds === 0) return;
+  res.setHeader('retry-after', String(waitSeconds));
+  throw new AppError('RATE_LIMITED', message, {
+    retryable: true,
+    details: { retry_after_seconds: waitSeconds },
+    nextStep: `Wait ${waitSeconds} seconds and try again.`,
+  });
+}
+
+export function accountRoutes(db: Db, { limits, now }: AccountRouteDeps): Router {
   const router = Router();
   const json = express.json({ limit: '4kb' });
   const signedIn = requireUser(db);
 
   router.post('/auth/register', json, async (req, res) => {
-    const { token, profile } = await registerAccount(db, parse(registerSchema, req.body));
+    const input = parse(registerSchema, req.body);
+    // After validation (a malformed body costs nothing) and before the password is hashed.
+    refuseWhileLimited(
+      res,
+      limits.startRegistration(clientAddress(req), now()),
+      'Too many accounts were created from this network in a short time.',
+    );
+    const { token, profile } = await registerAccount(db, input);
     res.status(201).json({ ok: true, token, profile });
   });
 
   router.post('/auth/login', json, async (req, res) => {
-    const { token } = await logIn(db, parse(credentialsSchema, req.body));
+    const credentials = parse(credentialsSchema, req.body);
+    const address = clientAddress(req);
+    const startedAt = now();
+    // Before any hashing: while the limit holds, even the right password is refused. That
+    // is what makes it a limit. If a correct guess still got through, a guesser would lose
+    // nothing, and every refused attempt would still cost a hash. The answer is the same
+    // for a registered and an unregistered email.
+    refuseWhileLimited(
+      res,
+      limits.startLogin(credentials.email, address, startedAt),
+      'Too many sign-in attempts failed. Signing in is paused for a few minutes.',
+    );
+    const { token } = await logIn(db, credentials);
+    limits.loginSucceeded(credentials.email, address, startedAt);
     res.json({ ok: true, token });
   });
 
@@ -129,11 +178,21 @@ export function accountRoutes(db: Db): Router {
     if (Object.keys(changes).length === 0) {
       // Also what a body sent without "Content-Type: application/json" looks like.
       throw new AppError('VALIDATION_ERROR', 'The request changes nothing.', {
-        nextStep: 'Send a JSON body with at least one of: address, city, diet, allergens, budget.',
+        nextStep: 'Send a JSON body with at least one of: address, city, diet, allergens, budget, location.',
       });
     }
-    const { profile, removedFromCart } = await updateProfile(db, currentUser(res), changes);
-    res.json({ ok: true, profile, removed_from_cart: removedFromCart });
+    const { profile, removedFromCart, deliveryPointRemoved } = await updateProfile(
+      db,
+      currentUser(res),
+      changes,
+    );
+    res.json({
+      ok: true,
+      profile,
+      removed_from_cart: removedFromCart,
+      // True when the city changed and the stored delivery point is not in the new one.
+      delivery_point_removed: deliveryPointRemoved,
+    });
   });
 
   return router;

@@ -2,11 +2,11 @@ import type { AuthUser } from '../auth/tokens.ts';
 import { constraintsForCall } from '../cart/cart-service.ts';
 import type { Db } from '../db/client.ts';
 import { AppError } from '../errors.ts';
-import { ETA_BASIS } from '../policy/eta.ts';
 import { type ConstraintRequest, untrackedRequestWarnings } from '../policy/requested-constraints.ts';
 import { type Constraints, cityAllows, orderBlockReasons } from '../policy/rules.ts';
 import type { Warning } from '../policy/warnings.ts';
 import {
+  destinationFor,
   dishEta,
   dishSummary,
   loadCityCentres,
@@ -56,6 +56,7 @@ export async function getMenu(db: Db, user: AuthUser, restaurantId: string, requ
     loadCityCentres(db),
   ]);
   const shopper = { tokenKind: user.tokenKind, city: user.city };
+  const destination = destinationFor(restaurant, user, centres);
 
   const menu = dishes.map((dish) => {
     const reasons: object[] = orderBlockReasons(dish, restaurant, constraints, shopper);
@@ -64,7 +65,7 @@ export async function getMenu(db: Db, user: AuthUser, restaurantId: string, requ
       reasons.push({ code: 'OVER_BUDGET', price: dish.price, max_total: constraints.maxTotal });
     }
     return {
-      ...dishSummary(dish, dishEta(dish, restaurant, centres)),
+      ...dishSummary(dish, dishEta(dish, restaurant, destination)),
       orderable: reasons.length === 0,
       blocked_reasons: reasons,
     };
@@ -79,7 +80,7 @@ export async function getMenu(db: Db, user: AuthUser, restaurantId: string, requ
     dish_count: menu.length,
     orderable_count: menu.filter((dish) => dish.orderable).length,
     constraints_applied: constraintsEcho(constraints),
-    eta_basis: ETA_BASIS,
+    eta_basis: destination.basis,
     warnings: [...untrackedRequestWarnings(request), ...outsideProfileCityWarning(user, restaurant)],
   };
 }

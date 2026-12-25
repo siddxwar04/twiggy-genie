@@ -9,6 +9,7 @@ import type { ChatModel } from '../../src/agent/model.ts';
 import type { Transcriber } from '../../src/agent/transcriber.ts';
 import { type Database, openDatabase } from '../../src/db/client.ts';
 import { createApp } from '../../src/http/app.ts';
+import type { AuthLimits } from '../../src/http/auth-limits.ts';
 import { createLogger } from '../../src/logger.ts';
 import type { Tool } from '../../src/mcp/define-tool.ts';
 
@@ -75,6 +76,17 @@ export async function openTestDatabase(): Promise<Database> {
   };
 }
 
+/**
+ * No limit on sign-ins and registrations. Every test file talks to its server from one
+ * address and many register dozens of accounts; the real limits are tested where a test
+ * passes `authLimits` itself.
+ */
+const NO_AUTH_LIMITS: AuthLimits = {
+  startLogin: () => 0,
+  loginSucceeded: () => undefined,
+  startRegistration: () => 0,
+};
+
 /** Starts the real Express app on a random local port, backed by a fresh database. */
 export async function startTestApp(
   options: {
@@ -85,6 +97,7 @@ export async function startTestApp(
     transcriber?: Transcriber | null;
     dailyTokenCap?: number;
     webDir?: string;
+    authLimits?: AuthLimits;
   } = {},
 ): Promise<TestApp> {
   const database = await openTestDatabase();
@@ -105,6 +118,7 @@ export async function startTestApp(
     transcriber: options.transcriber,
     dailyTokenCap: options.dailyTokenCap,
     webDir: options.webDir,
+    authLimits: options.authLimits ?? NO_AUTH_LIMITS,
   });
   const listener = app.listen(0, '127.0.0.1');
   await new Promise((resolve) => listener.once('listening', resolve));

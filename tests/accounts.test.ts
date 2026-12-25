@@ -1,10 +1,19 @@
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { hashPassword, verifyPassword } from '../src/auth/passwords.ts';
 import { hashToken } from '../src/auth/tokens.ts';
+import { importDataset } from '../src/catalog/import.ts';
 import { authTokens, users } from '../src/db/schema.ts';
 import { isEmailAddress } from '../src/http/account-routes.ts';
+import {
+  AUTH_WINDOW_MS,
+  createAuthLimits,
+  LOGIN_FAILURES_PER_ADDRESS,
+  LOGIN_FAILURES_PER_EMAIL,
+  REGISTRATIONS_PER_ADDRESS,
+} from '../src/http/auth-limits.ts';
+import { fixtureCopy } from './fixtures/catalogue.ts';
 import { callToolRaw, type Json, rpc, startTestApp, type TestApp } from './helpers/test-app.ts';
 
 let app: TestApp;
@@ -81,6 +90,7 @@ describe('POST /api/auth/register', () => {
       diet: 'jain',
       allergens: ['peanut'],
       budget: 600,
+      location: null,
     });
 
     const [row] = await app.database.db.select().from(users).where(eq(users.email, email));
@@ -322,6 +332,7 @@ describe('/api/profile', () => {
       diet: 'jain',
       allergens: ['egg'],
       budget: 300,
+      location: null,
     });
   });
 
@@ -339,6 +350,7 @@ describe('/api/profile', () => {
       diet: 'veg',
       allergens: ['dairy', 'soy'],
       budget: null,
+      location: null,
     });
     expect((await api('GET', '/profile', { token })).body.profile).toEqual(body.profile);
   });
@@ -428,6 +440,413 @@ describe('logs', () => {
     expect(logs).toContain('/api/auth/login');
     for (const secret of [PASSWORD, 'another wrong one', token, login.body.token as string, email]) {
       expect(logs).not.toContain(secret);
+    }
+  });
+});
+
+describe('the limiter, on its own', () => {
+  const at = (ms: number) => new Date(Date.UTC(2026, 11, 25) + ms);
+
+  it('counts an attempt when it starts, so a burst of parallel guesses cannot all get through', () => {
+    const limits = createAuthLimits();
+    // Nothing has failed yet: these are attempts whose outcome is not known.
+    const waits = Array.from({ length: LOGIN_FAILURES_PER_EMAIL + 1 }, () =>
+      limits.startLogin('a@example.test', '10.0.0.1', at(0)),
+    );
+    expect(waits.slice(0, LOGIN_FAILURES_PER_EMAIL)).toEqual(
+      waits.slice(0, LOGIN_FAILURES_PER_EMAIL).map(() => 0),
+    );
+    expect(waits.at(-1)).toBe(AUTH_WINDOW_MS / 1000);
+  });
+
+  it('is a sliding window: each failure runs out on its own, and the wait is until the next one does', () => {
+    const limits = createAuthLimits();
+    for (let minute = 0; minute < LOGIN_FAILURES_PER_EMAIL; minute += 1) {
+      expect(limits.startLogin('a@example.test', '10.0.0.1', at(minute * 60_000))).toBe(0);
+    }
+    // The first failure was at minute 0, so it leaves the window at minute 10.
+    expect(limits.startLogin('a@example.test', '10.0.0.1', at(5 * 60_000))).toBe(5 * 60);
+    expect(limits.startLogin('a@example.test', '10.0.0.1', at(AUTH_WINDOW_MS - 1))).toBe(1);
+    expect(limits.startLogin('a@example.test', '10.0.0.1', at(AUTH_WINDOW_MS))).toBe(0);
+    // That attempt took the freed place; the next place frees one minute later.
+    expect(limits.startLogin('a@example.test', '10.0.0.1', at(AUTH_WINDOW_MS + 1))).toBe(60);
+  });
+
+  it('does not count a successful sign-in against the address', () => {
+    const limits = createAuthLimits();
+    for (let index = 0; index < LOGIN_FAILURES_PER_ADDRESS * 3; index += 1) {
+      const email = `person${index}@example.test`;
+      expect(limits.startLogin(email, '10.0.0.1', at(index))).toBe(0);
+      limits.loginSucceeded(email, '10.0.0.1', at(index));
+    }
+  });
+
+  it('allows the documented number of registrations from one address and refuses the next', () => {
+    const limits = createAuthLimits();
+    for (let index = 0; index < REGISTRATIONS_PER_ADDRESS; index += 1) {
+      expect(limits.startRegistration('10.0.0.1', at(index))).toBe(0);
+    }
+    expect(limits.startRegistration('10.0.0.1', at(1000))).toBe(AUTH_WINDOW_MS / 1000 - 1);
+    expect(limits.startRegistration('10.0.0.2', at(1000))).toBe(0);
+    expect(limits.startRegistration('10.0.0.1', at(AUTH_WINDOW_MS))).toBe(0);
+  });
+});
+
+describe('limits on signing in and registering', () => {
+  // A server of its own with the real sign-in limits and a clock the tests move. Only the
+  // registration number is lowered, so that a test need not hash 150 passwords to reach it.
+  const REGISTRATIONS_ALLOWED = 3;
+  let clock = new Date('2026-12-25T06:00:00Z');
+  const advance = (ms: number) => {
+    clock = new Date(clock.getTime() + ms);
+  };
+  let limited: TestApp;
+  beforeAll(async () => {
+    limited = await startTestApp({
+      now: () => clock,
+      authLimits: createAuthLimits({
+        loginFailuresPerEmail: LOGIN_FAILURES_PER_EMAIL,
+        loginFailuresPerAddress: LOGIN_FAILURES_PER_ADDRESS,
+        registrationsPerAddress: REGISTRATIONS_ALLOWED,
+        windowMs: AUTH_WINDOW_MS,
+      }),
+    });
+  });
+  afterAll(async () => {
+    await limited.close();
+  });
+  // Every test starts in a window of its own: whatever the one before counted has run out.
+  beforeEach(() => advance(AUTH_WINDOW_MS));
+
+  const WRONG = 'not the password';
+
+  async function post(path: string, body: unknown) {
+    const response = await fetch(`${limited.baseUrl}/api${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return {
+      status: response.status,
+      retryAfter: response.headers.get('retry-after'),
+      body: (await response.json()) as Json,
+    };
+  }
+  const logIn = (email: string, password: string) => post('/auth/login', { email, password });
+  async function registered(): Promise<string> {
+    const email = newEmail();
+    expect((await post('/auth/register', { email, password: PASSWORD })).status).toBe(201);
+    return email;
+  }
+  async function failTimes(email: string, times: number) {
+    for (let attempt = 0; attempt < times; attempt += 1) {
+      expect((await logIn(email, WRONG)).status).toBe(401);
+    }
+  }
+
+  it('refuses one email after five failures with 429 and Retry-After, identically for a registered and an unregistered email', async () => {
+    const known = await registered();
+    const unknown = newEmail();
+    await failTimes(known, LOGIN_FAILURES_PER_EMAIL);
+    await failTimes(unknown, LOGIN_FAILURES_PER_EMAIL);
+
+    const refusedKnown = await logIn(known, WRONG);
+    const refusedUnknown = await logIn(unknown, WRONG);
+    expect(refusedKnown.status).toBe(429);
+    expect(refusedKnown.retryAfter).toBe(String(AUTH_WINDOW_MS / 1000));
+    expect(refusedKnown.body).toEqual({
+      ok: false,
+      error: {
+        code: 'RATE_LIMITED',
+        message: 'Too many sign-in attempts failed. Signing in is paused for a few minutes.',
+        retryable: true,
+        details: { retry_after_seconds: AUTH_WINDOW_MS / 1000 },
+        next_step: `Wait ${AUTH_WINDOW_MS / 1000} seconds and try again.`,
+      },
+    });
+    // Nothing in the answer tells the two apart, so the limit cannot be used to find accounts.
+    expect(refusedUnknown).toEqual(refusedKnown);
+  });
+
+  it('refuses even the right password while the limit holds, and lets it in once the window has passed', async () => {
+    // Chosen on purpose: the check runs before any hashing, so a guesser learns nothing and
+    // costs nothing while paused. The price is that the owner waits too, for one window at most.
+    const email = await registered();
+    await failTimes(email, LOGIN_FAILURES_PER_EMAIL);
+
+    expect((await logIn(email, PASSWORD)).status).toBe(429);
+    advance(AUTH_WINDOW_MS - 1000);
+    const almost = await logIn(email, PASSWORD);
+    expect(almost.status).toBe(429);
+    expect(almost.retryAfter).toBe('1');
+
+    // No permanent lock: nothing has to be reset by anyone. The window simply ends.
+    advance(1000);
+    const allowed = await logIn(email, PASSWORD);
+    expect(allowed.status).toBe(200);
+    expect(allowed.body.token).toMatch(/^tg_/);
+  });
+
+  it('a successful sign-in resets the count for that email', async () => {
+    const email = await registered();
+    await failTimes(email, LOGIN_FAILURES_PER_EMAIL - 1);
+    expect((await logIn(email, PASSWORD)).status).toBe(200);
+    await failTimes(email, LOGIN_FAILURES_PER_EMAIL - 1);
+    expect((await logIn(email, PASSWORD)).status).toBe(200);
+  });
+
+  it('leaves another email from the same address alone until the address itself has failed twenty times', async () => {
+    const paused = await registered();
+    const other = await registered();
+    await failTimes(paused, LOGIN_FAILURES_PER_EMAIL);
+    expect((await logIn(paused, PASSWORD)).status).toBe(429);
+    expect((await logIn(other, PASSWORD)).status).toBe(200);
+
+    // The same machine now fails on other emails, never more than five times on one.
+    let failures = LOGIN_FAILURES_PER_EMAIL;
+    while (failures < LOGIN_FAILURES_PER_ADDRESS) {
+      await failTimes(newEmail(), LOGIN_FAILURES_PER_EMAIL);
+      failures += LOGIN_FAILURES_PER_EMAIL;
+    }
+    const refused = await logIn(other, PASSWORD);
+    expect(refused.status).toBe(429);
+    expect(refused.retryAfter).toBe(String(AUTH_WINDOW_MS / 1000));
+
+    advance(AUTH_WINDOW_MS);
+    expect((await logIn(other, PASSWORD)).status).toBe(200);
+  });
+
+  it('does not count a request that fails validation', async () => {
+    const email = await registered();
+    for (let attempt = 0; attempt < LOGIN_FAILURES_PER_EMAIL + 2; attempt += 1) {
+      expect((await logIn(email, 'short')).status).toBe(400);
+    }
+    expect((await logIn(email, PASSWORD)).status).toBe(200);
+  });
+
+  it('refuses registrations from one address beyond the limit, with Retry-After, until the window passes', async () => {
+    for (let count = 0; count < REGISTRATIONS_ALLOWED; count += 1) await registered();
+    // A body that fails validation is not counted and is answered as before.
+    expect((await post('/auth/register', { email: 'bad', password: PASSWORD })).status).toBe(400);
+
+    const refused = await post('/auth/register', { email: newEmail(), password: PASSWORD });
+    expect(refused.status).toBe(429);
+    expect(refused.retryAfter).toBe(String(AUTH_WINDOW_MS / 1000));
+    expect(refused.body.error).toMatchObject({
+      code: 'RATE_LIMITED',
+      retryable: true,
+      details: { retry_after_seconds: AUTH_WINDOW_MS / 1000 },
+      next_step: expect.stringMatching(/^Wait \d+ seconds/),
+    });
+    expect(refused.body.token).toBeUndefined();
+
+    advance(AUTH_WINDOW_MS);
+    await registered();
+  });
+
+  it('does not limit POST /api/eval/token: forty tokens in a row are all answered 200', async () => {
+    for (let count = 0; count < 40; count += 1) {
+      const response = await fetch(`${limited.baseUrl}/api/eval/token`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ diet: 'veg', allergens: [], city: 'Bengaluru', budget: 500 }),
+      });
+      expect(response.status).toBe(200);
+    }
+  });
+
+  it('invariant 15: the log lines of refused sign-ins and registrations hold no email, password or token', async () => {
+    const email = await registered();
+    await failTimes(email, LOGIN_FAILURES_PER_EMAIL);
+    expect((await logIn(email, PASSWORD)).status).toBe(429);
+    for (let count = 0; count < REGISTRATIONS_ALLOWED; count += 1) {
+      await post('/auth/register', { email: newEmail(), password: PASSWORD });
+    }
+    const logs = limited.logLines.join('');
+    expect(logs).toMatch(/"path":"\/api\/auth\/login","status":429/);
+    expect(logs).toMatch(/"path":"\/api\/auth\/register","status":429/);
+    for (const secret of [email, PASSWORD, WRONG, 'example.test', 'tg_']) expect(logs).not.toContain(secret);
+    // The client address is what the limiter counts by; it is not written down either.
+    expect(logs).not.toContain('127.0.0.1');
+  });
+});
+
+describe('the delivery point of a profile', () => {
+  // The fixture has three restaurants in Bengaluru, one in Mumbai and none in Pune.
+  beforeAll(async () => {
+    await importDataset(app.database.db, fixtureCopy());
+  });
+
+  const IN_BENGALURU = { lat: 12.98712, lng: 77.61349 };
+  const IN_BENGALURU_ROUNDED = { lat: 12.987, lng: 77.613 };
+  const IN_MUMBAI = { lat: 19.07, lng: 72.88 };
+
+  const patch = (token: string, body: unknown) => api('PATCH', '/profile', { token, body });
+
+  it('is set through PATCH /api/profile and kept rounded to three decimal places', async () => {
+    const { token, email } = await register({ city: 'Bengaluru' });
+    const { status, body } = await patch(token, { location: IN_BENGALURU });
+    expect(status).toBe(200);
+    expect(body.profile.location).toEqual(IN_BENGALURU_ROUNDED);
+    expect(body.delivery_point_removed).toBe(false);
+    expect((await api('GET', '/profile', { token })).body.profile.location).toEqual(IN_BENGALURU_ROUNDED);
+
+    // Nothing more exact than that is kept anywhere.
+    const [row] = await app.database.db.select().from(users).where(eq(users.email, email));
+    expect([row?.deliveryLat, row?.deliveryLng]).toEqual([12.987, 77.613]);
+    expect(JSON.stringify(row)).not.toContain('12.98712');
+  });
+
+  it('is accepted at registration', async () => {
+    const { profile } = await register({ city: 'Bengaluru', location: IN_BENGALURU });
+    expect(profile.location).toEqual(IN_BENGALURU_ROUNDED);
+  });
+
+  it('is removed by sending null, and other changes leave it alone', async () => {
+    const { token } = await register({ city: 'Bengaluru', location: IN_BENGALURU });
+    const kept = await patch(token, { address: '12 Test Street', budget: 400 });
+    expect(kept.body.profile.location).toEqual(IN_BENGALURU_ROUNDED);
+    expect(kept.body.delivery_point_removed).toBe(false);
+
+    const removed = await patch(token, { location: null });
+    expect(removed.status).toBe(200);
+    expect(removed.body.profile.location).toBeNull();
+    // The caller asked for it, so this is not the "removed because of the city" case.
+    expect(removed.body.delivery_point_removed).toBe(false);
+  });
+
+  it.each([
+    ['a latitude above 90', { lat: 90.01, lng: 77.6 }, 'location.lat'],
+    ['a latitude below -90', { lat: -91, lng: 77.6 }, 'location.lat'],
+    ['a longitude above 180', { lat: 12.9, lng: 180.5 }, 'location.lng'],
+    ['a longitude below -180', { lat: 12.9, lng: -181 }, 'location.lng'],
+    ['a coordinate sent as text', { lat: '12.9', lng: 77.6 }, 'location.lat'],
+    ['a missing longitude', { lat: 12.9 }, 'location.lng'],
+    ['a coordinate that is not a number at all', { lat: null, lng: 77.6 }, 'location.lat'],
+    ['something that is not a point', 'here', 'location'],
+  ])('refuses %s and names the field', async (_label, location, field) => {
+    const { token } = await register({ city: 'Bengaluru' });
+    const { status, body } = await patch(token, { location });
+    expect(status).toBe(400);
+    expect(body.error.code).toBe('VALIDATION_ERROR');
+    expect(body.error.details.problems.map((problem: { field: string }) => problem.field)).toContain(field);
+    expect((await api('GET', '/profile', { token })).body.profile.location).toBeNull();
+  });
+
+  it('refuses a point that is not in the city of the profile, and saves nothing else of that request', async () => {
+    const { token } = await register({ city: 'Bengaluru', diet: 'veg' });
+    const before = (await callToolRaw(app.baseUrl, token, 'view_cart')).structuredContent.cart_version;
+
+    const { status, body } = await patch(token, { location: IN_MUMBAI, diet: 'nonveg' });
+    expect(status).toBe(400);
+    expect(body.error).toMatchObject({
+      code: 'VALIDATION_ERROR',
+      message: 'That point is not in Bengaluru.',
+      details: { field: 'location' },
+    });
+
+    const profile = (await api('GET', '/profile', { token })).body.profile;
+    expect(profile).toMatchObject({ location: null, diet: 'veg' });
+    const after = (await callToolRaw(app.baseUrl, token, 'view_cart')).structuredContent.cart_version;
+    expect(after).toBe(before);
+  });
+
+  it('refuses the same point at registration, and creates no account', async () => {
+    const email = newEmail();
+    const { status, body } = await api('POST', '/auth/register', {
+      body: { email, password: PASSWORD, city: 'Bengaluru', location: IN_MUMBAI },
+    });
+    expect(status).toBe(400);
+    expect(body.error.message).toBe('That point is not in Bengaluru.');
+    expect(await app.database.db.select().from(users).where(eq(users.email, email))).toEqual([]);
+  });
+
+  it('needs a city: a point cannot be checked against nothing', async () => {
+    const { token } = await register();
+    const { status, body } = await patch(token, { location: IN_BENGALURU });
+    expect(status).toBe(400);
+    expect(body.error.message).toBe('Choose a city before setting a delivery point.');
+  });
+
+  it('refuses a point for a city that has no restaurants, because its centre is not known', async () => {
+    const { token } = await register({ city: 'Pune' });
+    const { status, body } = await patch(token, { location: { lat: 18.52, lng: 73.86 } });
+    expect(status).toBe(400);
+    expect(body.error.message).toMatch(/^No restaurant is listed in Pune/);
+  });
+
+  it('removes the point, and says so, when the city changes to one the point is not in', async () => {
+    const { token } = await register({ city: 'Bengaluru', location: IN_BENGALURU });
+    const { status, body } = await patch(token, { city: 'Mumbai' });
+    expect(status).toBe(200);
+    expect(body.profile).toMatchObject({ city: 'Mumbai', location: null });
+    expect(body.delivery_point_removed).toBe(true);
+    expect((await api('GET', '/profile', { token })).body.profile.location).toBeNull();
+  });
+
+  it('removes the point when the city is cleared', async () => {
+    const { token } = await register({ city: 'Bengaluru', location: IN_BENGALURU });
+    const { body } = await patch(token, { city: null });
+    expect(body.profile).toMatchObject({ city: null, location: null });
+    expect(body.delivery_point_removed).toBe(true);
+  });
+
+  it('takes a new city and a point in it together', async () => {
+    const { token } = await register({ city: 'Bengaluru', location: IN_BENGALURU });
+    const { status, body } = await patch(token, { city: 'Mumbai', location: IN_MUMBAI });
+    expect(status).toBe(200);
+    expect(body.profile).toMatchObject({ city: 'Mumbai', location: IN_MUMBAI });
+    expect(body.delivery_point_removed).toBe(false);
+  });
+
+  it('never leaves a point of one city on a profile of another when both change at once', async () => {
+    // Whichever request the database takes first, the point cannot survive: set first, it is
+    // dropped by the change of city; set second, it is refused for not being in Mumbai.
+    for (let round = 0; round < 3; round += 1) {
+      const { token } = await register({ city: 'Bengaluru' });
+      const [moved, pointed] = await Promise.all([
+        patch(token, { city: 'Mumbai' }),
+        patch(token, { location: IN_BENGALURU }),
+      ]);
+      expect(moved.status).toBe(200);
+      expect([200, 400]).toContain(pointed.status);
+      const profile = (await api('GET', '/profile', { token })).body.profile;
+      expect(profile).toMatchObject({ city: 'Mumbai', location: null });
+    }
+  });
+
+  it('invariant 8: setting or removing the point bumps the cart version, because the estimate of a preview depends on it', async () => {
+    const { token } = await register({ city: 'Bengaluru' });
+    const version = async () =>
+      (await callToolRaw(app.baseUrl, token, 'view_cart')).structuredContent.cart_version as number;
+    const start = await version();
+    await patch(token, { location: IN_BENGALURU });
+    expect(await version()).toBe(start + 1);
+    await patch(token, { location: null });
+    expect(await version()).toBe(start + 2);
+  });
+
+  it('does not appear in the profile that tool results repeat', async () => {
+    const { token } = await register({ city: 'Bengaluru', location: IN_BENGALURU });
+    const cart = await callToolRaw(app.baseUrl, token, 'view_cart');
+    expect(Object.keys(cart.structuredContent.profile).sort()).toEqual([
+      'allergens',
+      'budget',
+      'city',
+      'diet',
+    ]);
+    expect(JSON.stringify(cart.structuredContent)).not.toContain('12.987');
+  });
+
+  it('invariant 15: the location is not logged, whether it was saved or refused', async () => {
+    const { token } = await register({ city: 'Bengaluru', location: { lat: 12.94321, lng: 77.65432 } });
+    await patch(token, { location: { lat: 12.91234, lng: 77.56789 } });
+    await patch(token, { location: { lat: 19.01234, lng: 72.81234 } });
+    await patch(token, { location: { lat: 123.456, lng: 77.6 } });
+    const logs = app.logLines.join('');
+    expect(logs).toContain('"path":"/api/profile"');
+    for (const coordinate of ['12.943', '77.654', '12.912', '77.567', '19.012', '72.812', '123.456']) {
+      expect(logs).not.toContain(coordinate);
     }
   });
 });

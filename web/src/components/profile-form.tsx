@@ -1,4 +1,4 @@
-import { Ban } from 'lucide-react';
+import { Ban, MapPin } from 'lucide-react';
 import { type FormEvent, useId, useState } from 'react';
 
 import { ALLERGEN_NOTE, allergenName, DIET_LABEL } from '../lib/format.ts';
@@ -23,6 +23,7 @@ export interface ProfileValues {
   allergens: string[];
   budget: number | null;
   address: string | null;
+  location: Profile['location'];
 }
 
 export function profileValues(profile: Profile | null): ProfileValues {
@@ -32,6 +33,7 @@ export function profileValues(profile: Profile | null): ProfileValues {
     allergens: profile?.allergens ?? [],
     budget: profile?.budget ?? null,
     address: profile?.address ?? null,
+    location: profile?.location ?? null,
   };
 }
 
@@ -187,6 +189,107 @@ export function ProfileFields({
   );
 }
 
+/** The browser gives many more digits; only this much ever leaves the device (about 100 m). */
+const roundCoordinate = (degrees: number) => Math.round(degrees * 1000) / 1000;
+
+const LOCATION_WAIT_MS = 10_000;
+
+/**
+ * The optional delivery point, under the address. The browser is asked for a position only
+ * when the button is pressed, never on its own. `problem` is what the server said about a
+ * point it would not take ("That point is not in Pune.").
+ */
+export function DeliveryPoint({
+  value,
+  onChange,
+  problem,
+}: {
+  value: Profile['location'];
+  onChange: (location: Profile['location']) => void;
+  problem: string | null;
+}) {
+  const id = useId();
+  const [asking, setAsking] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
+
+  function askForLocation() {
+    if (asking) return;
+    if (!('geolocation' in navigator)) {
+      setRefusal('This browser cannot share a location. Estimates stay measured to the centre of your city.');
+      return;
+    }
+    setAsking(true);
+    setRefusal(null);
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        setAsking(false);
+        onChange({
+          lat: roundCoordinate(position.coords.latitude),
+          lng: roundCoordinate(position.coords.longitude),
+        });
+      },
+      (error) => {
+        setAsking(false);
+        setRefusal(
+          error.code === error.PERMISSION_DENIED
+            ? 'Location was not shared, so nothing was set. You can allow it in your browser and try again.'
+            : error.code === error.TIMEOUT
+              ? 'Finding your location took too long. Try again.'
+              : 'Your location could not be found. Try again.',
+        );
+      },
+      // A position from the last minute is good enough, and street-level accuracy is not needed.
+      { timeout: LOCATION_WAIT_MS, maximumAge: 60_000 },
+    );
+  }
+
+  const message = refusal ?? problem;
+  return (
+    <fieldset>
+      <legend className="text-ui font-semibold">Delivery point (optional)</legend>
+      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2" aria-live="polite">
+        {value && (
+          <p className="flex items-start gap-2 text-ui">
+            <MapPin size={16} className="mt-1 shrink-0 text-ink-2" aria-hidden="true" />
+            <span>
+              Set: {value.lat.toFixed(3)}, {value.lng.toFixed(3)} (rounded to about 100 m)
+            </span>
+          </p>
+        )}
+        <button
+          type="button"
+          className="btn btn-secondary"
+          aria-disabled={asking}
+          aria-describedby={`${id}-help`}
+          onClick={askForLocation}
+        >
+          {asking ? 'Finding your location…' : 'Use my current location'}
+        </button>
+        {value && (
+          <button
+            type="button"
+            className="btn-quiet"
+            onClick={() => {
+              setRefusal(null);
+              onChange(null);
+            }}
+          >
+            Remove
+          </button>
+        )}
+      </div>
+      {message && (
+        <p className="mt-2 text-meta" role="alert">
+          <FieldError text={message} />
+        </p>
+      )}
+      <p id={`${id}-help`} className="mt-1 text-meta text-ink-2">
+        Used only to estimate delivery time. Without it, estimates are measured to the centre of your city.
+      </p>
+    </fieldset>
+  );
+}
+
 export function FieldError({ text }: { text: string }) {
   return (
     <span className="inline-flex items-start gap-1 text-danger">
@@ -214,13 +317,18 @@ export function ProfileEditor({
   onDone,
 }: {
   profile: Profile;
-  onSave: (values: ProfileValues) => Promise<void>;
+  /**
+   * Saves the profile. A delivery point the server will not take does not stop the rest from
+   * being saved: the answer then carries the server's reason and the point it holds now.
+   */
+  onSave: (values: ProfileValues) => Promise<{ location: Profile['location']; pointProblem: string | null }>;
   onDone: () => void;
 }) {
   const [values, setValues] = useState(profileValues(profile));
   const [tried, setTried] = useState(false);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  const [pointProblem, setPointProblem] = useState<string | null>(null);
   const problems = profileProblems(values);
 
   async function submit(event: FormEvent) {
@@ -229,9 +337,16 @@ export function ProfileEditor({
     if (problems.city || problems.budget || saving) return;
     setSaving(true);
     setFailure(null);
+    setPointProblem(null);
     try {
-      await onSave(values);
-      onDone();
+      const saved = await onSave(values);
+      if (saved.pointProblem === null) {
+        onDone();
+        return;
+      }
+      // Everything else is saved. The form stays open, showing the point the server holds.
+      setValues((now) => ({ ...now, location: saved.location }));
+      setPointProblem(`${saved.pointProblem} The rest of your profile was saved.`);
     } catch (error) {
       setFailure(error instanceof Error ? error.message : 'The profile was not saved.');
     } finally {
@@ -250,6 +365,14 @@ export function ProfileEditor({
         onChange={setValues}
         cityError={tried ? problems.city : null}
         budgetError={tried ? problems.budget : null}
+      />
+      <DeliveryPoint
+        value={values.location}
+        onChange={(location) => {
+          setPointProblem(null);
+          setValues((now) => ({ ...now, location }));
+        }}
+        problem={pointProblem}
       />
       {failure && (
         <p className="text-meta" role="alert">

@@ -8,6 +8,7 @@ import type { City } from '../policy/vocabulary.ts';
 import type { Warning } from '../policy/warnings.ts';
 import {
   type DishRecord,
+  destinationFor,
   dishBrief,
   dishEta,
   loadCityCentres,
@@ -200,14 +201,23 @@ export async function searchRestaurants(
   );
 
   const restaurantById = new Map(restaurants.map((restaurant) => [restaurant.id, restaurant]));
+  // Decided once per restaurant; the rows, the ranking and the max_eta_minutes filter all
+  // use the estimate that follows from it.
+  const destinations = new Map(
+    restaurants.map((restaurant) => [restaurant.id, destinationFor(restaurant, user, centres)]),
+  );
+  // The restaurants of one search are all in one city, or the caller has no city and so no
+  // delivery point: either way every row is measured to the same kind of destination.
+  const etaBasis = [...destinations.values()][0]?.basis ?? ETA_BASIS;
   const candidates: Candidate[] = dishes.flatMap((dish) => {
     const restaurant = restaurantById.get(dish.restaurantId);
-    if (!restaurant) return [];
+    const destination = destinations.get(dish.restaurantId);
+    if (!restaurant || !destination) return [];
     return [
       {
         restaurant,
         dish,
-        eta: dishEta(dish, restaurant, centres),
+        eta: dishEta(dish, restaurant, destination),
         words: wordsOf(`${dish.name} ${restaurant.name} ${restaurant.cuisine}`),
       },
     ];
@@ -258,7 +268,7 @@ export async function searchRestaurants(
     city,
     ...(fillerWords.length > 0 ? { ignored_query_words: fillerWords } : {}),
     constraints_applied: constraintsEcho(constraints),
-    eta_basis: ETA_BASIS,
+    eta_basis: etaBasis,
   };
   if (rows.length > 0) return { ...result, warnings };
 

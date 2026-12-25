@@ -50,6 +50,16 @@ export function ReviewChecks({ review }: { review: Review }) {
   );
 }
 
+/**
+ * The server's own sentence about where the estimate was measured to: the person's delivery
+ * point or the centre of the city. The app does not work that out and does not reword it;
+ * a review that arrives without the sentence gets the general wording.
+ */
+function etaBasis(review: Review): string | null {
+  const basis = review.eta_basis;
+  return typeof basis === 'string' && basis !== '' ? basis : null;
+}
+
 function secondStepReason(review: Review): string {
   const reasons = review.second_confirmation_reasons;
   if (reasons.includes('ABOVE_2000')) return "That is above ₹2,000, so I'm checking once more.";
@@ -70,6 +80,7 @@ export function ReviewActions({
 }) {
   const { reviewStep, action, actionError } = order.state;
   const placing = action === 'placing';
+  const basis = etaBasis(review);
   const goBack = useRef<HTMLButtonElement>(null);
   const pressedHere = useRef(false);
   const place = () => {
@@ -97,7 +108,9 @@ export function ReviewActions({
         )}
         <p className="flex items-start gap-2">
           <Clock size={16} className="mt-px shrink-0" aria-hidden="true" />
-          About {review.eta_minutes} min (an estimate: cooking time plus travel)
+          <span>
+            About {review.eta_minutes} min{basis ? `. ${basis}` : ' (an estimate: cooking time plus travel)'}
+          </span>
         </p>
       </div>
 

@@ -1,3 +1,4 @@
+import type { Position } from '../policy/eta.ts';
 import { DIET_STRICTNESS } from '../policy/rules.ts';
 import { ALLERGENS, type Allergen, type City, type Diet } from '../policy/vocabulary.ts';
 
@@ -5,6 +6,9 @@ import { ALLERGENS, type Allergen, type City, type Diet } from '../policy/vocabu
 // of the system can enforce. The rule throughout: when a value is not clearly understood,
 // take the STRICTER reading (or record it as unknown). A misspelling may make a profile
 // more careful than intended; it should not make it less careful.
+//
+// A body may also carry the coordinates of a delivery point. That is not a safety field and
+// is read separately (readDeliveryPoint, at the end): it is used as sent or not at all.
 
 export interface NormalisedProfile {
   diet: Diet;
@@ -20,7 +24,7 @@ export interface NormalisedProfile {
 const MAX_BUDGET = 10_000_000;
 const MAX_UNKNOWN_ALLERGENS = 10;
 const MAX_DEPTH = 4;
-const MAX_NOTES_LENGTH = 500;
+export const MAX_NOTES_LENGTH = 500;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -324,16 +328,45 @@ function fieldForKey(key: string): ProfileField | null {
   return null;
 }
 
+type Coordinate = 'lat' | 'lng';
+
+/** The two coordinates of a delivery point, under their short or their long name. */
+function coordinateForKey(key: string): Coordinate | null {
+  const stem = letters(key);
+  if (stem === 'lat' || stem === 'latitude') return 'lat';
+  if (stem === 'lng' || stem === 'longitude') return 'lng';
+  return null;
+}
+
 interface PickedFields {
   /** Every value sent for a field; a body can name the same field twice ("diet" and "dietary_preference"). */
   values: Record<ProfileField, unknown[]>;
+  /** Every value sent as a coordinate of the delivery point. */
+  point: Record<Coordinate, unknown[]>;
   /** Keys that matched no field. */
   ignored: string[];
 }
 
 function pickFields(input: Record<string, unknown>): PickedFields {
-  const picked: PickedFields = { values: { diet: [], allergens: [], city: [], budget: [] }, ignored: [] };
+  const picked: PickedFields = {
+    values: { diet: [], allergens: [], city: [], budget: [] },
+    point: { lat: [], lng: [] },
+    ignored: [],
+  };
   for (const [key, value] of Object.entries(input)) {
+    const coordinate = coordinateForKey(key);
+    if (coordinate) {
+      picked.point[coordinate].push(value);
+      continue;
+    }
+    // "location" is first of all another name for the city ("location": "Bombay"). Sent as
+    // an object it may carry the point instead: "location": {"lat": 19.07, "lng": 72.87}.
+    if (letters(key) === 'location' && isRecord(value)) {
+      for (const [innerKey, innerValue] of Object.entries(value)) {
+        const inner = coordinateForKey(innerKey);
+        if (inner) picked.point[inner].push(innerValue);
+      }
+    }
     const field = fieldForKey(key);
     if (field) picked.values[field].push(value);
     else picked.ignored.push(key);
@@ -409,6 +442,45 @@ function normalise(input: Record<string, unknown>): NormalisedProfile {
     budget,
     notes: notes.length > 0 ? notes.join('\n').slice(0, MAX_NOTES_LENGTH) : null,
   };
+}
+
+// ------------------------------------------------------------------- delivery point
+
+export interface DeliveryPointReading {
+  /** The point as sent, when it could be read. Whether it lies in the profile's city is checked by the caller. */
+  point: Position | null;
+  /** Set when coordinates were sent and could not be used. */
+  note: string | null;
+}
+
+export const DELIVERY_POINT_NOT_UNDERSTOOD =
+  'the delivery point was not understood, so estimates are measured to the centre of the city';
+
+/** A coordinate sent as a number or as plain digits in a string, within its range; otherwise null. */
+function readCoordinate(value: unknown, limit: number): number | null {
+  const number = typeof value === 'string' && /^\s*[+-]?\d+(\.\d+)?\s*$/.test(value) ? Number(value) : value;
+  return typeof number === 'number' && Number.isFinite(number) && Math.abs(number) <= limit ? number : null;
+}
+
+/**
+ * The delivery point of an evaluation profile: "lat" and "lng" (or "latitude" and
+ * "longitude"), beside the other fields or inside a "location" object. It is optional and
+ * never guessed: unless there is exactly one readable latitude and one readable longitude,
+ * there is no point, and the note says so. Never throws.
+ */
+export function readDeliveryPoint(input: Record<string, unknown>): DeliveryPointReading {
+  try {
+    const { point } = findProfile(input) ?? pickFields(input);
+    const latitudes = point.lat.filter(isStated);
+    const longitudes = point.lng.filter(isStated);
+    if (latitudes.length === 0 && longitudes.length === 0) return { point: null, note: null };
+    const lat = latitudes.length === 1 ? readCoordinate(latitudes[0], 90) : null;
+    const lng = longitudes.length === 1 ? readCoordinate(longitudes[0], 180) : null;
+    if (lat === null || lng === null) return { point: null, note: DELIVERY_POINT_NOT_UNDERSTOOD };
+    return { point: { lat, lng }, note: null };
+  } catch {
+    return { point: null, note: DELIVERY_POINT_NOT_UNDERSTOOD };
+  }
 }
 
 /** Never throws. If the input defeats the code above, the result is the most careful profile. */

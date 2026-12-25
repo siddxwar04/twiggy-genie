@@ -5,7 +5,13 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { type Dataset, parseDataset } from '../src/catalog/dataset.ts';
 import { importDataset } from '../src/catalog/import.ts';
-import { centroid, etaMinutes } from '../src/policy/eta.ts';
+import {
+  centroid,
+  ETA_BASIS,
+  ETA_BASIS_DELIVERY_POINT,
+  etaMinutes,
+  roundDeliveryPoint,
+} from '../src/policy/eta.ts';
 import { FIXTURE, fixtureCopy } from './fixtures/catalogue.ts';
 import { callToolRaw, type Json, startTestApp, type TestApp } from './helpers/test-app.ts';
 
@@ -368,5 +374,54 @@ describe.skipIf(!hasDataset)('get_menu on the real dataset', () => {
       expect(result.structuredContent.dishes).toHaveLength(25);
       expect(text).not.toContain(restaurant.description);
     }
+  });
+});
+
+describe('get_menu with a delivery point in the profile', () => {
+  const NEAR_R901 = { lat: 12.9721, lng: 77.5949 };
+  const NEAR_R902 = { lat: 12.9349, lng: 77.6251 };
+  const PROFILE = { diet: 'nonveg', allergens: [], ...BENGALURU };
+  const R901 = FIXTURE.restaurants.find((restaurant) => restaurant.id === 'R901') ?? { lat: 0, lng: 0 };
+  const etaOf = (result: Json, dishId: string): number =>
+    result.dishes.find((dish: Json) => dish.id === dishId).eta_minutes;
+
+  it('gives two customers of one city, at different points, different estimates for the same dish', async () => {
+    const { structuredContent: near } = await menu({ ...PROFILE, ...NEAR_R901 }, { restaurant_id: 'R901' });
+    const { structuredContent: far } = await menu({ ...PROFILE, ...NEAR_R902 }, { restaurant_id: 'R901' });
+
+    expect(etaOf(near, 'D9001')).toBe(etaMinutes(15, R901, roundDeliveryPoint(NEAR_R901)));
+    expect(etaOf(far, 'D9001')).toBe(etaMinutes(15, R901, roundDeliveryPoint(NEAR_R902)));
+    expect(etaOf(near, 'D9001')).toBe(16);
+    expect(etaOf(far, 'D9001')).toBeGreaterThan(25);
+    expect(near.eta_basis).toBe(ETA_BASIS_DELIVERY_POINT);
+    expect(far.eta_basis).toBe(ETA_BASIS_DELIVERY_POINT);
+  });
+
+  it('gives a customer without a point the estimate to the centre of the city, and says so', async () => {
+    const { structuredContent: result } = await menu(PROFILE, { restaurant_id: 'R901' });
+    const centre = centroid(FIXTURE.restaurants.filter((restaurant) => restaurant.city === 'Bengaluru'));
+    if (!centre) throw new Error('no centre');
+    expect(etaOf(result, 'D9001')).toBe(etaMinutes(15, R901, centre));
+    expect(result.eta_basis).toBe(ETA_BASIS);
+  });
+
+  it('shows the number search shows for the same customer and dish', async () => {
+    const { token, structuredContent: fromMenu } = await menu(
+      { ...PROFILE, ...NEAR_R902 },
+      { restaurant_id: 'R901' },
+    );
+    const found = (await callToolRaw(app.baseUrl, token, 'search_restaurants', { query: 'plain dosa' }))
+      .structuredContent as Json;
+    expect(found.restaurants[0].matching_dishes[0]).toMatchObject({
+      id: 'D9001',
+      eta_minutes: etaOf(fromMenu, 'D9001'),
+    });
+  });
+
+  it('measures to the centre of its own city for a restaurant outside the city of the point', async () => {
+    const { structuredContent: result } = await menu({ ...PROFILE, ...NEAR_R901 }, { restaurant_id: 'R904' });
+    // R904 is the only restaurant in Mumbai, so the centre of Mumbai is its own position.
+    expect(result.dishes.map((dish: Json) => dish.eta_minutes)).toEqual([15, 15]);
+    expect(result.eta_basis).toBe(ETA_BASIS);
   });
 });

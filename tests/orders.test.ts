@@ -5,8 +5,15 @@ import { authenticate } from '../src/auth/tokens.ts';
 import { importDataset } from '../src/catalog/import.ts';
 import { carts, dishes, orders, previews, restaurants, users } from '../src/db/schema.ts';
 import { placeOrder, previewOrder, recordApproval } from '../src/orders/order-service.ts';
+import {
+  centroid,
+  ETA_BASIS,
+  ETA_BASIS_DELIVERY_POINT,
+  etaMinutes,
+  roundDeliveryPoint,
+} from '../src/policy/eta.ts';
 import { NO_CONSTRAINT_REQUEST } from '../src/policy/requested-constraints.ts';
-import { fixtureCopy } from './fixtures/catalogue.ts';
+import { FIXTURE, fixtureCopy } from './fixtures/catalogue.ts';
 import { callToolRaw, type Json, startTestApp, type TestApp } from './helpers/test-app.ts';
 
 // The tests own the clock, so ten minutes or a whole delivery pass without waiting.
@@ -859,3 +866,71 @@ async function registerWebUser(profile: Json): Promise<string> {
   });
   return ((await response.json()) as Json).token;
 }
+
+describe('the estimate of an order and the delivery point of the profile', () => {
+  const NEAR_R901 = { lat: 12.9721, lng: 77.5949 };
+  const NEAR_R902 = { lat: 12.9349, lng: 77.6251 };
+  const R901 = FIXTURE.restaurants.find((restaurant) => restaurant.id === 'R901') ?? { lat: 0, lng: 0 };
+  /** The estimate of an order of 15-minute dishes from R901 to this point. */
+  const toPoint = (point: { lat: number; lng: number }) => etaMinutes(15, R901, roundDeliveryPoint(point));
+
+  it('measures the preview and the order to the customer’s point', async () => {
+    const { user, preview, id } = await readyToOrder({ ...NONVEG, ...NEAR_R902 });
+    expect(preview.eta_minutes).toBe(toPoint(NEAR_R902));
+    expect(preview.eta_basis).toBe(ETA_BASIS_DELIVERY_POINT);
+
+    const order = await user.place(id);
+    expect(order.eta_minutes).toBe(toPoint(NEAR_R902));
+    const [row] = await user.orderRows();
+    expect(row?.etaMinutes).toBe(toPoint(NEAR_R902));
+    // The schedule written with the order ends that many minutes after it was placed.
+    expect(order.estimated_delivery_at).toBe(
+      new Date(START.getTime() + toPoint(NEAR_R902) * 60_000).toISOString(),
+    );
+  });
+
+  it('gives two customers at different points different estimates for the same order', async () => {
+    const near = await readyToOrder({ ...NONVEG, ...NEAR_R901 });
+    const far = await readyToOrder({ ...NONVEG, ...NEAR_R902 });
+    expect(near.preview.eta_minutes).toBe(16);
+    expect(far.preview.eta_minutes).toBe(toPoint(NEAR_R902));
+    expect(far.preview.eta_minutes).toBeGreaterThan(25);
+  });
+
+  it('measures to the centre of the city for a customer without a point, as before', async () => {
+    const { user, preview, id } = await readyToOrder();
+    const centre = centroid(FIXTURE.restaurants.filter((restaurant) => restaurant.city === 'Bengaluru'));
+    if (!centre) throw new Error('no centre');
+    expect(preview.eta_minutes).toBe(etaMinutes(15, R901, centre));
+    expect(preview.eta_basis).toBe(ETA_BASIS);
+    expect((await user.place(id)).eta_minutes).toBe(etaMinutes(15, R901, centre));
+  });
+
+  it('invariant 8: uses the point the profile holds when the order is placed; a preview made for another point is stale', async () => {
+    const token = await registerWebUser({ diet: 'nonveg', city: 'Bengaluru', location: NEAR_R901 });
+    const call = async (name: string, args: Json = {}) =>
+      (await callToolRaw(app.baseUrl, token, name, args)).structuredContent as Json;
+    await call('add_to_cart', { dish_id: 'D9001' });
+    const first = await call('preview_order');
+    expect(first.eta_minutes).toBe(toPoint(NEAR_R901));
+
+    const moved = await fetch(`${app.baseUrl}/api/profile`, {
+      method: 'PATCH',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ location: NEAR_R902 }),
+    });
+    expect(moved.status).toBe(200);
+
+    // The estimate the person approved is no longer true, so that approval cannot place an order.
+    const stale = await call('place_order', { confirmation_id: first.confirmation_id });
+    expect(stale.error.code).toBe('CONFIRMATION_STALE');
+
+    const second = await call('preview_order');
+    expect(second.eta_minutes).toBe(toPoint(NEAR_R902));
+    const order = await call('place_order', { confirmation_id: second.confirmation_id });
+    expect(order.status).toBe('PLACED');
+    const [row] = await app.database.db.select().from(orders).where(eq(orders.id, order.order_id));
+    expect(row?.etaMinutes).toBe(toPoint(NEAR_R902));
+    expect(row?.etaMinutes).not.toBe(toPoint(NEAR_R901));
+  });
+});
