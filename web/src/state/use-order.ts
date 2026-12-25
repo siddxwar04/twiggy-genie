@@ -323,6 +323,18 @@ export function useOrder(announce: (text: string) => void, alert: (text: string)
         void refreshCart();
       },
       secondStep: (confirmationId: string) => dispatch({ type: 'second-step', confirmationId }),
+      /**
+       * Genie tried to add a dish of another restaurant and was refused. The dish's row gets
+       * the same "Start a new order with this" button as after a press of Add: emptying an
+       * order is the person's decision, never the assistant's.
+       */
+      otherRestaurant: (dishId: string) =>
+        dispatch({
+          type: 'line-failed',
+          dishId,
+          message: 'Your order has dishes from another restaurant.',
+          code: 'CART_RESTAURANT_MISMATCH',
+        }),
       /** The chat reported an order. Its event may be a summary, so the full order is fetched. */
       order: (orderId: string, arrival: 'placed' | 'shown') => void trackOrder(orderId, arrival),
     }),

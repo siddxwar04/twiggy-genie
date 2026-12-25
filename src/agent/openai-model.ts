@@ -8,8 +8,9 @@ import {
 } from './model.ts';
 
 // The OpenAI provider, written against the Chat Completions API with plain `fetch`.
-// It is one request and one response per model step: no streaming and no SDK, so every
-// field that goes out or comes back is visible in this file.
+// It is one request per model step and no SDK, so every field that goes out or comes back
+// is visible in this file. When the caller wants the text as it is written, the answer is
+// asked for as a stream of server-sent events and read piece by piece.
 
 const DEFAULT_BASE_URL = 'https://api.openai.com/v1';
 /** Room for a short reply plus a few tool calls. Reasoning is off, so none is spent on it. */
@@ -152,6 +153,98 @@ function readCount(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : 0;
 }
 
+function usageFrom(data: unknown): ModelReply['usage'] | null {
+  if (!isRecord(data) || !isRecord(data.usage)) return null;
+  return {
+    inputTokens: readCount(data.usage.prompt_tokens),
+    outputTokens: readCount(data.usage.completion_tokens),
+  };
+}
+
+/**
+ * Which call a streamed part belongs to. Providers that split a call number its parts
+ * (`index`); one that sends each call whole gives no number, and then a part with an id
+ * begins a new call and a part without one continues the last.
+ */
+function positionOf(part: Record<string, unknown>, callsBegun: number): number {
+  if (typeof part.index === 'number') return part.index;
+  return typeof part.id === 'string' ? callsBegun : callsBegun - 1;
+}
+
+/**
+ * Reads a streamed answer: lines of `data: {json}`, each carrying the next piece (`delta`)
+ * of the one message being written, then `data: [DONE]`. Text is handed to `onText` as it
+ * arrives. A tool call can come whole or in parts; parts of the same call share an `index`,
+ * and their argument strings are joined before they are parsed.
+ */
+async function readStream(response: Response, onText: (piece: string) => void): Promise<ModelReply> {
+  if (!response.body) throw new ModelError('The model provider sent an answer that could not be read.');
+  let text = '';
+  let usage: ModelReply['usage'] = { inputTokens: 0, outputTokens: 0 };
+  let sawAMessage = false;
+  const calls: Record<string, unknown>[] = [];
+
+  const takeChunk = (chunk: unknown) => {
+    usage = usageFrom(chunk) ?? usage;
+    const choice = isRecord(chunk) && Array.isArray(chunk.choices) ? chunk.choices[0] : null;
+    const delta = isRecord(choice) && isRecord(choice.delta) ? choice.delta : null;
+    if (!delta) return;
+    sawAMessage = true;
+    if (typeof delta.content === 'string' && delta.content !== '') {
+      text += delta.content;
+      onText(delta.content);
+    }
+    const parts = Array.isArray(delta.tool_calls) ? delta.tool_calls : [];
+    for (const part of parts) {
+      if (!isRecord(part)) continue;
+      const position = positionOf(part, calls.length);
+      if (position < 0) continue;
+      let call = calls[position];
+      if (!call) {
+        call = { function: { arguments: '' } };
+        calls[position] = call;
+      }
+      const made = call.function as Record<string, unknown>;
+      if (typeof part.id === 'string') call.id = part.id;
+      if (isRecord(part.extra_content)) call.extra_content = part.extra_content;
+      if (isRecord(part.function)) {
+        if (typeof part.function.name === 'string') made.name = part.function.name;
+        if (typeof part.function.arguments === 'string') {
+          made.arguments = `${made.arguments}${part.function.arguments}`;
+        }
+      }
+    }
+  };
+
+  const decoder = new TextDecoder();
+  let unread = '';
+  try {
+    for await (const bytes of response.body) {
+      unread += decoder.decode(bytes as Uint8Array, { stream: true });
+      for (;;) {
+        const lineEnd = unread.indexOf('\n');
+        if (lineEnd < 0) break;
+        const line = unread.slice(0, lineEnd).trim();
+        unread = unread.slice(lineEnd + 1);
+        if (!line.startsWith('data:')) continue;
+        const payload = line.slice('data:'.length).trim();
+        if (payload === '' || payload === '[DONE]') continue;
+        try {
+          takeChunk(JSON.parse(payload));
+        } catch {
+          // One unreadable line is skipped; an answer with nothing readable fails below.
+        }
+      }
+    }
+  } catch (error) {
+    // A stop asked for by the caller is passed on as it is; a broken connection is the provider's trouble.
+    if (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError')) throw error;
+    throw new ModelError('The model provider stopped answering.', { retryable: true });
+  }
+  if (!sawAMessage) throw new ModelError('The model provider sent an answer that could not be read.');
+  return { text, toolCalls: readToolCalls({ tool_calls: calls.filter(Boolean) }), usage };
+}
+
 export function createOpenAiModel(options: OpenAiModelOptions): ChatModel {
   const send = options.fetch ?? fetch;
   const endpoint = `${(options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '')}/chat/completions`;
@@ -174,6 +267,8 @@ export function createOpenAiModel(options: OpenAiModelOptions): ChatModel {
         // This model family calls functions on Chat Completions only with reasoning switched off.
         reasoning_effort: 'none',
         max_completion_tokens: MAX_OUTPUT_TOKENS,
+        // The token counts of a streamed answer come only when they are asked for.
+        ...(request.onText ? { stream: true, stream_options: { include_usage: true } } : {}),
       };
 
       const ask = () =>
@@ -223,19 +318,19 @@ export function createOpenAiModel(options: OpenAiModelOptions): ChatModel {
       }
       if (!response) throw new ModelError('The model provider could not be reached.', { retryable: true });
 
+      // A server that does not stream answers a streaming request with one JSON body; that is read as before.
+      const streamed = (response.headers.get('content-type') ?? '').includes('text/event-stream');
+      if (request.onText && streamed) return readStream(response, request.onText);
+
       const data: unknown = await response.json().catch(() => null);
       const choice = isRecord(data) && Array.isArray(data.choices) ? data.choices[0] : null;
       const message = isRecord(choice) && isRecord(choice.message) ? choice.message : null;
       if (!message) throw new ModelError('The model provider sent an answer that could not be read.');
 
-      const usage = isRecord(data) && isRecord(data.usage) ? data.usage : {};
       return {
         text: typeof message.content === 'string' ? message.content : '',
         toolCalls: readToolCalls(message),
-        usage: {
-          inputTokens: readCount(usage.prompt_tokens),
-          outputTokens: readCount(usage.completion_tokens),
-        },
+        usage: usageFrom(data) ?? { inputTokens: 0, outputTokens: 0 },
       };
     },
   };

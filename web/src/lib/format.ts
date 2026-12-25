@@ -184,3 +184,12 @@ export function stepInputs(step: Step): string {
 export function plural(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`;
 }
+
+/**
+ * The words of a reply on screen: the parts that are finished, then the part still being
+ * written. Parts are separated by an empty line.
+ */
+export function replyText(finished: string, writing: string): string {
+  if (finished === '') return writing;
+  return writing === '' ? finished : `${finished}\n\n${writing}`;
+}

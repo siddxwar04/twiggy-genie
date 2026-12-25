@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { ApiError, streamChat } from '../lib/api.ts';
+import { replyText } from '../lib/format.ts';
 import { orderUpdateText, stagesSince } from '../lib/order-stream.ts';
 import { withResults } from '../lib/results.ts';
 import type { ChatEvent, ChatMessage, Order, Review } from '../lib/types.ts';
@@ -100,7 +101,11 @@ export function useChat(order: OrderApi, announce: (text: string) => void) {
       let finished = false;
       let failed = false;
       let spoken = '';
+      // The part of the reply the model is writing right now, piece by piece.
+      let writing = '';
       let lastTool = '';
+      const dishOfStep = new Map<string, string>();
+      const fromOtherRestaurant: string[] = [];
 
       const onEvent = (event: ChatEvent) => {
         switch (event.type) {
@@ -109,6 +114,9 @@ export function useChat(order: OrderApi, announce: (text: string) => void) {
             break;
           case 'tool_start':
             lastTool = event.name;
+            if (event.name === 'add_to_cart' && typeof event.arguments.dish_id === 'string') {
+              dishOfStep.set(event.id, event.arguments.dish_id);
+            }
             patchReply((reply) => ({
               ...reply,
               steps: [
@@ -125,7 +133,9 @@ export function useChat(order: OrderApi, announce: (text: string) => void) {
               ],
             }));
             break;
-          case 'tool_end':
+          case 'tool_end': {
+            const dishId = dishOfStep.get(event.id);
+            if (dishId && event.code === 'CART_RESTAURANT_MISMATCH') fromOtherRestaurant.push(dishId);
             patchReply((reply) => ({
               ...reply,
               steps: reply.steps.map((step) =>
@@ -141,14 +151,21 @@ export function useChat(order: OrderApi, announce: (text: string) => void) {
               ),
             }));
             break;
+          }
           case 'results':
             patchReply((reply) => ({
               ...reply,
               results: withResults(reply.results, event.tool, event.data),
             }));
             break;
+          case 'text_delta':
+            writing += event.text;
+            patchReply((reply) => ({ ...reply, text: replyText(spoken, writing) }));
+            break;
           case 'text':
-            spoken = spoken === '' ? event.text : `${spoken}\n\n${event.text}`;
+            // The whole part, as the server finally has it, takes the place of its pieces.
+            writing = '';
+            spoken = replyText(spoken, event.text);
             patchReply((reply) => ({ ...reply, text: spoken }));
             break;
           case 'confirmation_required':
@@ -174,6 +191,8 @@ export function useChat(order: OrderApi, announce: (text: string) => void) {
             break;
           case 'done':
             finished = true;
+            // Marked last: a cart that arrives during the reply clears the marks on the rows.
+            for (const dishId of fromOtherRestaurant) order.fromChat.otherRestaurant(dishId);
             patchReply((reply) => ({ ...reply, state: 'done' }));
             break;
         }
@@ -224,7 +243,9 @@ export function useChat(order: OrderApi, announce: (text: string) => void) {
       } finally {
         stopper.current = null;
         setBusy(false);
-        announce(spoken === '' ? 'Genie has stopped.' : `Genie said: ${spoken}`);
+        // A reply cut off while it was being written is said as far as it got.
+        const said = replyText(spoken, writing);
+        announce(said === '' ? 'Genie has stopped.' : `Genie said: ${said}`);
       }
     },
     [order, announce, patchReply],

@@ -380,3 +380,155 @@ describe('the limit on requests in one minute', () => {
     expect(calls).toHaveLength(30);
   });
 });
+
+describe('an answer read as it is written', () => {
+  /** A streamed answer: the given `data:` payloads, cut into network pieces at the given size. */
+  function streamOf(payloads: unknown[], pieceSize = 17) {
+    const text = `${payloads.map((payload) => `data: ${typeof payload === 'string' ? payload : JSON.stringify(payload)}\r\n\r\n`).join('')}`;
+    const bytes = new TextEncoder().encode(text);
+    const calls: { init: RequestInit }[] = [];
+    const send = (async (_url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ init: init ?? {} });
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let at = 0; at < bytes.length; at += pieceSize)
+            controller.enqueue(bytes.slice(at, at + pieceSize));
+          controller.close();
+        },
+      });
+      return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }) as typeof fetch;
+    return { send, calls };
+  }
+  const piece = (delta: unknown, usage?: unknown) => ({ choices: [{ delta }], ...(usage ? { usage } : {}) });
+
+  it('hands each piece of text to the caller in order and returns the whole text with the token counts', async () => {
+    const { send, calls } = streamOf([
+      piece({ role: 'assistant', content: 'Two dosas ' }, { prompt_tokens: 50, completion_tokens: 2 }),
+      piece({ content: 'for ₹180, ' }, { prompt_tokens: 50, completion_tokens: 5 }),
+      piece({ content: 'about 30 minutes.' }, { prompt_tokens: 50, completion_tokens: 9 }),
+      piece({}, { prompt_tokens: 50, completion_tokens: 9 }),
+      '[DONE]',
+    ]);
+    const model = createOpenAiModel({ apiKey: KEY, model: 'm', fetch: send });
+    const pieces: string[] = [];
+    const reply = await model.complete({
+      messages: [{ role: 'user', text: 'two dosas' }],
+      tools: TOOLS,
+      onText: (text) => pieces.push(text),
+    });
+
+    expect(pieces).toEqual(['Two dosas ', 'for ₹180, ', 'about 30 minutes.']);
+    expect(reply.text).toBe('Two dosas for ₹180, about 30 minutes.');
+    expect(reply.toolCalls).toEqual([]);
+    expect(reply.usage).toEqual({ inputTokens: 50, outputTokens: 9 });
+    const sent = JSON.parse(String(calls[0]?.init.body));
+    expect(sent.stream).toBe(true);
+    expect(sent.stream_options).toEqual({ include_usage: true });
+  });
+
+  it('does not ask for a stream when the caller does not want the pieces', async () => {
+    const { send, calls } = fakeFetch(200, { choices: [{ message: { role: 'assistant', content: 'Hi' } }] });
+    await createOpenAiModel({ apiKey: KEY, model: 'm', fetch: send }).complete({
+      messages: [{ role: 'user', text: 'hi' }],
+      tools: TOOLS,
+    });
+    expect(JSON.parse(String(calls[0]?.init.body)).stream).toBeUndefined();
+  });
+
+  it('reads a tool call that arrives whole, with the fields the provider wants back', async () => {
+    const { send } = streamOf([
+      piece({
+        role: 'assistant',
+        tool_calls: [
+          {
+            id: 'call_a',
+            type: 'function',
+            function: { name: 'add_to_cart', arguments: '{"dish_id":"D9001"}' },
+            extra_content: { google: { thought_signature: 'sig' } },
+          },
+        ],
+      }),
+      piece({}),
+      '[DONE]',
+    ]);
+    const pieces: string[] = [];
+    const reply = await createOpenAiModel({ apiKey: KEY, model: 'm', fetch: send }).complete({
+      messages: [{ role: 'user', text: 'a dosa' }],
+      tools: TOOLS,
+      onText: (text) => pieces.push(text),
+    });
+    expect(pieces).toEqual([]);
+    expect(reply.toolCalls).toEqual([
+      {
+        id: 'call_a',
+        name: 'add_to_cart',
+        arguments: { dish_id: 'D9001' },
+        providerExtra: { google: { thought_signature: 'sig' } },
+      },
+    ]);
+  });
+
+  it('joins a tool call that arrives in parts, and keeps two calls apart', async () => {
+    const { send } = streamOf([
+      piece({ tool_calls: [{ index: 0, id: 'call_a', function: { name: 'add_to_cart', arguments: '' } }] }),
+      piece({ tool_calls: [{ index: 0, function: { arguments: '{"dish_id":' } }] }),
+      piece({
+        tool_calls: [
+          { index: 1, id: 'call_b', function: { name: 'add_to_cart', arguments: '{"dish_id":"D9002"}' } },
+        ],
+      }),
+      piece({ tool_calls: [{ index: 0, function: { arguments: '"D9001"}' } }] }),
+      '[DONE]',
+    ]);
+    const reply = await createOpenAiModel({ apiKey: KEY, model: 'm', fetch: send }).complete({
+      messages: [{ role: 'user', text: 'both' }],
+      tools: TOOLS,
+      onText: () => undefined,
+    });
+    expect(reply.toolCalls).toEqual([
+      { id: 'call_a', name: 'add_to_cart', arguments: { dish_id: 'D9001' } },
+      { id: 'call_b', name: 'add_to_cart', arguments: { dish_id: 'D9002' } },
+    ]);
+  });
+
+  it('reads one JSON answer from a server that does not stream', async () => {
+    const { send } = fakeFetch(200, { choices: [{ message: { role: 'assistant', content: 'Hi' } }] });
+    const pieces: string[] = [];
+    const reply = await createOpenAiModel({ apiKey: KEY, model: 'm', fetch: send }).complete({
+      messages: [{ role: 'user', text: 'hi' }],
+      tools: TOOLS,
+      onText: (text) => pieces.push(text),
+    });
+    expect(reply.text).toBe('Hi');
+    expect(pieces).toEqual([]);
+  });
+
+  it('a stream with nothing readable in it is an error, not an empty reply', async () => {
+    const { send } = streamOf(['not json', '[DONE]']);
+    const model = createOpenAiModel({ apiKey: KEY, model: 'm', fetch: send });
+    await expect(
+      model.complete({ messages: [{ role: 'user', text: 'hi' }], tools: TOOLS, onText: () => undefined }),
+    ).rejects.toBeInstanceOf(ModelError);
+  });
+
+  it('a stream that breaks off is a ModelError that may be tried again', async () => {
+    const send = (async () => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            new TextEncoder().encode(`data: ${JSON.stringify(piece({ content: 'Two ' }))}\n\n`),
+          );
+          controller.error(new Error('socket hang up'));
+        },
+      });
+      return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }) as typeof fetch;
+    const failure = await createOpenAiModel({ apiKey: KEY, model: 'm', fetch: send })
+      .complete({ messages: [{ role: 'user', text: 'hi' }], tools: TOOLS, onText: () => undefined })
+      .catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(ModelError);
+    expect((failure as ModelError).retryable).toBe(true);
+    expect(String((failure as ModelError).message)).not.toContain('socket');
+  });
+});

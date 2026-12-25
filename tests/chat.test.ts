@@ -267,8 +267,95 @@ describe('one chat turn', () => {
       'D9002×2',
     ]);
     expect(cart.total).toBe(390);
-    // The model is told that the flag did nothing, in the tool result it reads next.
-    expect(JSON.stringify(model.requests[1]?.messages.at(-1))).toContain('REPLACE_CART_NOT_APPLIED');
+    // The flag never left the agent: the call that reached the server did not carry it.
+    expect(answer.of('tool_start').at(-1)?.arguments).toEqual({ dish_id: 'D9002', quantity: 2, mode: 'set' });
+  });
+
+  it('the model is not offered replace_cart, and cannot empty an order by sending it anyway', async () => {
+    const user = await person();
+    await user.tool('add_to_cart', { dish_id: 'D9001' });
+    await user.tool('add_to_cart', { dish_id: 'D9002' });
+    model.play([
+      { toolCalls: [toolCall('add_to_cart', { dish_id: 'D9007', replace_cart: true })] },
+      { text: 'Your order has dishes from another restaurant.' },
+    ]);
+    const answer = await user.say('keep the whole order cheap, any dal will do');
+
+    const offered = model.requests[0]?.tools.find((tool) => tool.name === 'add_to_cart');
+    expect(Object.keys((offered?.parameters.properties ?? {}) as Json)).toContain('dish_id');
+    expect(JSON.stringify(offered)).not.toContain('replace_cart');
+
+    // The order is as it was: both dishes of the first restaurant, nothing from the second.
+    const cart = (await user.tool('view_cart')) as Json;
+    expect(cart.items.map((item: Json) => item.dish_id).sort()).toEqual(['D9001', 'D9002']);
+
+    // The refusal is shown, and the dish comes as a row: the customer's button is on it.
+    expect(answer.of('tool_end').at(-1)).toMatchObject({ ok: false, code: 'CART_RESTAURANT_MISMATCH' });
+    const row = answer.of('results').at(-1) as Json;
+    expect(row.tool).toBe('get_menu');
+    expect(row.data.dishes.map((dish: Json) => dish.id)).toEqual(['D9007']);
+    expect(row.data.restaurant.id).toBe('R902');
+    // The model is told it cannot do this, not to call again with the flag.
+    const told = JSON.stringify(model.requests[1]?.messages.at(-1));
+    expect(told).toContain('You cannot empty their order');
+    expect(told).not.toContain('replace_cart');
+  });
+
+  it('a dish of another restaurant that this reply already shows is not shown a second time', async () => {
+    const user = await person();
+    await user.tool('add_to_cart', { dish_id: 'D9001' });
+    model.play([
+      { toolCalls: [toolCall('get_menu', { restaurant_id: 'R902' })] },
+      {
+        toolCalls: [
+          toolCall('add_to_cart', { dish_id: 'D9007', replacement_cart: true, replaceCart: 'yes' }),
+        ],
+      },
+      { text: 'Your order has dishes from another restaurant.' },
+    ]);
+    const answer = await user.say('dal tadka please');
+    expect(answer.of('results')).toHaveLength(1);
+    expect(((await user.tool('view_cart')) as Json).items.map((item: Json) => item.dish_id)).toEqual([
+      'D9001',
+    ]);
+  });
+
+  it('a reply never says "dairy-free": the words the data supports are put in its place', async () => {
+    const user = await person();
+    model.play([{ text: 'Plain Dosa is vegetarian and dairy-free, a peanut-free option.' }]);
+    const answer = await user.say('is the plain dosa ok for me?');
+    const text = answer.of('text').at(-1)?.text as string;
+    expect(text).toBe(
+      'Plain Dosa is vegetarian and with no listed dairy allergen, a option with no listed peanut allergen.',
+    );
+  });
+
+  it('the reply reaches the browser in pieces as the model writes it, then once whole', async () => {
+    const user = await person();
+    const written = [
+      'Plain Dosa ',
+      'is ₹90 and ',
+      'dairy-',
+      'free, about ',
+      '30 minutes away from you today.',
+    ];
+    model.play([
+      (request) => {
+        for (const piece of written) request.onText?.(piece);
+        return { text: written.join('') };
+      },
+    ]);
+    const answer = await user.say('tell me about the plain dosa');
+
+    const whole =
+      'Plain Dosa is ₹90 and with no listed dairy allergen, about 30 minutes away from you today.';
+    const pieces = answer.of('text_delta').map((event) => event.text as string);
+    expect(pieces.length).toBeGreaterThan(1);
+    expect(pieces.join('')).toBe(whole);
+    // The claim is never on the wire, not even in a piece that is corrected later.
+    expect(pieces.join('|')).not.toMatch(/dairy-|free/);
+    expect(answer.of('text').map((event) => event.text)).toEqual([whole]);
+    expect(answer.types.lastIndexOf('text_delta')).toBeLessThan(answer.types.indexOf('text'));
   });
 
   it('a preview followed by another cart change is not offered for confirmation', async () => {

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { honestWording, wordingStream } from '../src/agent/honest-wording.ts';
 import type { McpSession } from '../src/agent/mcp-session.ts';
 import { ModelError } from '../src/agent/model.ts';
 import { askedLastTurn, buildMessages, SYSTEM_PROMPT } from '../src/agent/prompt.ts';
@@ -581,5 +582,90 @@ describe('a turn that cannot finish', () => {
     expect(events.at(-1)).toMatchObject({ type: 'done', reason: 'stopped' });
     // The step that was paid for is still counted.
     expect(summary.inputTokens).toBe(100);
+  });
+});
+
+describe('honest wording about allergens', () => {
+  it.each([
+    ['It is dairy-free.', 'It is with no listed dairy allergen.'],
+    ['a gluten free dish for you', 'a dish with no listed gluten allergen for you'],
+    [
+      'Peanut-Free and tree-nut-free options',
+      'with no listed peanut allergen and options with no listed tree nut allergen',
+    ],
+    [
+      'nut-free, egg-free, soy-free, shellfish-free',
+      'with no listed nut allergen, with no listed egg allergen, with no listed soy allergen, with no listed shellfish allergen',
+    ],
+    ['This meal is allergen-free.', 'This meal is with no listed allergens.'],
+    ['an allergy-free option', 'an option with no listed allergens'],
+  ])('%s', (said, shown) => {
+    expect(honestWording(said)).toBe(shown);
+  });
+
+  it.each([
+    'This dish has no listed dairy allergen.',
+    'Delivery is free above nothing; there is no fee in this app.',
+    'Feel free to add more.',
+    'Egg Fried Rice lists egg.',
+    'Sugar-free is not something the data covers.',
+  ])('leaves alone: %s', (said) => {
+    expect(honestWording(said)).toBe(said);
+  });
+});
+
+describe('a reply corrected while it streams', () => {
+  const REPLIES = [
+    'I added Jeera Rice, keeping it vegetarian and dairy-free as requested. Please check the review.',
+    'Here is a gluten free dish and a tree-nut-free option; both are peanut-free.',
+    'Nothing here is allergen-free, feel free to ask. Egg Fried Rice lists egg.',
+    'dairy-free',
+    'A   reply with\n\nnew lines, ₹ signs and a nut-free meal at the very end',
+    '',
+  ];
+  /** The reply cut into pieces of the given sizes, used one after another. */
+  function inPieces(text: string, sizes: number[]): string[] {
+    const pieces: string[] = [];
+    for (let at = 0, turn = 0; at < text.length; turn += 1) {
+      const size = sizes[turn % sizes.length] as number;
+      pieces.push(text.slice(at, at + size));
+      at += size;
+    }
+    return pieces;
+  }
+
+  it.each([[[1]], [[2, 5]], [[3]], [[7, 1, 4]], [[11]], [[40]], [[1000]]])(
+    'whatever the pieces (sizes %j), what was shown adds up to the corrected reply',
+    (sizes) => {
+      for (const reply of REPLIES) {
+        const shown: string[] = [];
+        const stream = wordingStream((piece) => shown.push(piece));
+        for (const piece of inPieces(reply, sizes)) stream.push(piece);
+        expect(stream.end()).toBe(honestWording(reply));
+        expect(shown.join('')).toBe(honestWording(reply));
+      }
+    },
+  );
+
+  it('never shows the claim, not even for a moment', () => {
+    const shownSoFar: string[] = [];
+    let all = '';
+    const stream = wordingStream((piece) => {
+      all += piece;
+      shownSoFar.push(all);
+    });
+    for (const letter of 'It is dairy-free and a peanut free dish, as asked for today.') stream.push(letter);
+    stream.end();
+    expect(shownSoFar.some((text) => /-free|peanut free/.test(text))).toBe(false);
+    expect(all).toBe(
+      'It is with no listed dairy allergen and a dish with no listed peanut allergen, as asked for today.',
+    );
+  });
+
+  it('shows text while it is still arriving, not only at the end', () => {
+    const shown: string[] = [];
+    const stream = wordingStream((piece) => shown.push(piece));
+    stream.push('Two plain dosas from the tiffin house come to one hundred and eighty rupees ');
+    expect(shown.join('')).toBe('Two plain dosas from the tiffin house come to one ');
   });
 });

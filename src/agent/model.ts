@@ -47,6 +47,12 @@ export interface ModelRequest {
   toolChoice?: 'auto' | 'none';
   /** Aborts the request when the turn runs out of time. */
   signal?: AbortSignal;
+  /**
+   * Called with each piece of the answer's text as the provider sends it, so the person can
+   * read while the model is still writing. A model that cannot stream never calls it. The
+   * whole text is in the reply either way.
+   */
+  onText?: (piece: string) => void;
 }
 
 export interface ChatModel {

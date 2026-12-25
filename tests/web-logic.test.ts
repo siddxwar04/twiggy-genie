@@ -18,6 +18,7 @@ import {
   orderBarLine,
   orderRuleName,
   orderRulePath,
+  replyText,
   rupees,
   stepText,
 } from '../web/src/lib/format.ts';
@@ -776,5 +777,14 @@ describe('keeping the live order stream up', () => {
     await server.wait(60_000);
     expect(server.openedAt).toEqual([0, 1000, 3000, 8000]);
     expect(server.asked).toEqual([10_000]);
+  });
+});
+
+describe('a reply shown while it is written', () => {
+  it('is the finished parts, then the part being written, with an empty line between', () => {
+    expect(replyText('', '')).toBe('');
+    expect(replyText('', 'Two do')).toBe('Two do');
+    expect(replyText('Looking.', '')).toBe('Looking.');
+    expect(replyText('Looking.', 'Two dosas')).toBe('Looking.\n\nTwo dosas');
   });
 });

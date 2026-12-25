@@ -1,3 +1,4 @@
+import { honestWording, wordingStream } from './honest-wording.ts';
 import type { McpSession, ToolOutcome } from './mcp-session.ts';
 import { type ChatMessage, type ChatModel, ModelError, type ToolCall, type ToolDefinition } from './model.ts';
 import { askedLastTurn, buildMessages, type HistoryTurn } from './prompt.ts';
@@ -29,6 +30,32 @@ const TOOLS_TAKING_A_LIMIT: ReadonlySet<string> = new Set([
   'preview_order',
 ]);
 
+/**
+ * The six tools as the model is shown them. `replace_cart` is taken out of `add_to_cart`:
+ * it empties the customer's order to start one at another restaurant, and throwing dishes
+ * away is the customer's decision, made with a button. A model that had the argument used
+ * it on its own to make an order fit a new limit.
+ */
+export function toolsForModel(offered: readonly ToolDefinition[]): ToolDefinition[] {
+  return offered
+    .filter((tool) => MODEL_TOOLS.includes(tool.name))
+    .map((tool) => {
+      const properties = tool.parameters.properties;
+      if (tool.name !== 'add_to_cart' || !isRecord(properties)) return tool;
+      const { replace_cart: _notOffered, ...shown } = properties;
+      return { ...tool, parameters: { ...tool.parameters, properties: shown } };
+    });
+}
+
+/** The arguments without `replace_cart`, under any spelling a model gives it ("replaceCart", "replacement_cart"). */
+export function withoutStartingAgain(args: Record<string, unknown>): Record<string, unknown> {
+  const kept: Record<string, unknown> = {};
+  for (const [name, value] of Object.entries(args)) {
+    if (!name.toLowerCase().includes('replace')) kept[name] = value;
+  }
+  return kept;
+}
+
 export interface TurnLimits {
   /** Model calls per turn. A normal order is four: search, add, preview, reply. */
   maxSteps: number;
@@ -54,6 +81,8 @@ export type AgentEvent =
       ms: number;
     }
   | { type: 'results'; tool: string; data: Record<string, unknown> }
+  /** A piece of the reply while the model is still writing it. The `text` event that follows carries the whole of it. */
+  | { type: 'text_delta'; text: string }
   | { type: 'text'; text: string }
   | { type: 'cart'; cart: Record<string, unknown> }
   | { type: 'confirmation_required'; step: 1 | 2; confirmation: Record<string, unknown> }
@@ -144,6 +173,8 @@ const CONFIRMATION_FIELDS = [
   'total',
   'currency',
   'eta_minutes',
+  // The server's sentence on where the estimate was measured to; shown as it is.
+  'eta_basis',
   'checks',
   'requires_second_confirmation',
   'second_confirmation_reasons',
@@ -244,6 +275,30 @@ function searchesForSomething(args: Record<string, unknown>): boolean {
   });
 }
 
+const OTHER_RESTAURANT =
+  'The customer\'s order holds dishes from another restaurant, and one order comes from one restaurant. You cannot empty their order. Call no more tools. Tell them this in one or two sentences, and that they can keep their order or press "Start a new order with this" on the dish the app now shows.';
+
+/** The ids of the dishes in a search or menu result, to know which rows are already on screen. */
+function dishIdsIn(body: Record<string, unknown>): string[] {
+  const ids: string[] = [];
+  const collect = (dishes: unknown) => {
+    if (!Array.isArray(dishes)) return;
+    for (const dish of dishes) if (isRecord(dish) && typeof dish.id === 'string') ids.push(dish.id);
+  };
+  collect(body.dishes);
+  for (const list of [body.restaurants, body.alternatives]) {
+    if (!Array.isArray(list)) continue;
+    for (const entry of list) {
+      if (!isRecord(entry)) continue;
+      collect(entry.dishes);
+      if (Array.isArray(entry.restaurants)) {
+        for (const restaurant of entry.restaurants) if (isRecord(restaurant)) collect(restaurant.dishes);
+      }
+    }
+  }
+  return ids;
+}
+
 const ASK_FIRST =
   'The customer has not said what they would like, so do not choose a dish for them. Call no more tools. Ask one short question, ending with a question mark, that names two or three of the options you found.';
 
@@ -301,6 +356,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
   let searchedForSomething = false;
   let searchedWithNothing = false;
   let resultsShown = 0;
+  const dishesShown = new Set<string>();
   try {
     // A limit in this message is stored on the server first, by this code, whatever the model
     // goes on to do. `preview_order` is the tool that stores one without changing the cart;
@@ -324,8 +380,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
     dishesInCart = items.map((item) => (isRecord(item) ? item.dish_id : null));
     nothingToConfirm = isTypedConfirm(input.text) && cartIsEmpty && !alreadyAsked;
 
-    const offered = await session.listTools();
-    tools = offered.filter((tool) => MODEL_TOOLS.includes(tool.name));
+    tools = toolsForModel(await session.listTools());
 
     // The limit for this turn is the one the server now holds: from this message or an
     // earlier one. It ends when the order is placed or the person removes it.
@@ -350,6 +405,21 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
     emit({ type: 'text', text: NOTHING_TO_CONFIRM });
     return finish('completed');
   }
+
+  /**
+   * Puts one dish on screen as a row, unless this reply already shows it. Used when the dish
+   * belongs to another restaurant than the order: the row carries the button with which the
+   * customer, not the model, starts a new order.
+   */
+  const showDish = async (dishId: unknown, restaurantId: unknown): Promise<void> => {
+    if (typeof dishId !== 'string' || typeof restaurantId !== 'string' || dishesShown.has(dishId)) return;
+    const menu = await session.call('get_menu', { restaurant_id: restaurantId }).catch(() => null);
+    if (!menu?.ok || !Array.isArray(menu.body.dishes)) return;
+    const dishes = menu.body.dishes.filter((dish) => isRecord(dish) && dish.id === dishId);
+    if (dishes.length === 0) return;
+    dishesShown.add(dishId);
+    emit({ type: 'results', tool: 'get_menu', data: { restaurant: menu.body.restaurant, dishes } });
+  };
 
   /** Runs one tool call for the model and returns what the model is told about it. */
   const runTool = async (call: ToolCall): Promise<string> => {
@@ -381,7 +451,8 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
       });
     }
 
-    const args = withLimit(call, limit);
+    const limited = withLimit(call, limit);
+    const args = call.name === 'add_to_cart' ? withoutStartingAgain(limited) : limited;
     emit({ type: 'tool_start', id: call.id, name: call.name, arguments: args });
 
     // The model proposes; it does not choose for a customer who named nothing. When every
@@ -426,6 +497,17 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
     if (!outcome.ok) {
       const error = isRecord(outcome.body.error) ? outcome.body.error : {};
       const text = (value: unknown) => (typeof value === 'string' ? value : null);
+      if (call.name === 'add_to_cart' && error.code === 'CART_RESTAURANT_MISMATCH') {
+        // The server's next step ("call again with replace_cart") is for a client that can
+        // ask its user. Here the customer is given the dish with its own button instead.
+        end(false, 'CART_RESTAURANT_MISMATCH', text(error.message), null);
+        const details = isRecord(error.details) ? error.details : {};
+        await showDish(args.dish_id, details.dish_restaurant_id);
+        return JSON.stringify({
+          ok: false,
+          error: { code: 'CART_RESTAURANT_MISMATCH', message: OTHER_RESTAURANT },
+        });
+      }
       end(false, text(error.code), text(error.message), text(error.next_step));
       return resultForModel(outcome.body);
     }
@@ -437,6 +519,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
       pendingPreview = outcome.body;
     } else if (call.name === 'search_restaurants' || call.name === 'get_menu') {
       resultsShown += 1;
+      for (const id of dishIdsIn(outcome.body)) dishesShown.add(id);
       emit({
         type: 'results',
         tool: call.name,
@@ -481,10 +564,13 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
     steps += 1;
     let reply: Awaited<ReturnType<ChatModel['complete']>>;
     const timeLeft = AbortSignal.timeout(Math.ceil(remaining));
+    // The words go to the browser as the model writes them, already in the wording the data supports.
+    const writing = wordingStream((piece) => emit({ type: 'text_delta', text: piece }));
     try {
       reply = await model.complete({
         messages,
         tools,
+        onText: writing.push,
         // The last step may not call a tool: a model that has searched again and again is
         // made to say in words where things stand, and the person gets an answer.
         toolChoice: steps === limits.maxSteps ? 'none' : 'auto',
@@ -513,7 +599,10 @@ export async function runTurn(deps: TurnDeps, input: TurnInput, emit: Emit): Pro
     inputTokens += reply.usage.inputTokens;
     outputTokens += reply.usage.outputTokens;
 
-    if (reply.text.trim() !== '') emit({ type: 'text', text: reply.text });
+    // The whole text once more, as one event: it replaces what was streamed, and it is all a
+    // client needs that does not follow the pieces.
+    writing.end();
+    if (reply.text.trim() !== '') emit({ type: 'text', text: honestWording(reply.text) });
     if (reply.toolCalls.length === 0) {
       if (pendingPreview) emit(confirmationEvent(pendingPreview, 1));
       return finish('completed');

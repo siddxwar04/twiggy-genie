@@ -175,6 +175,8 @@ export type ChatEvent =
       ms: number;
     }
   | { type: 'results'; tool: string; data: Record<string, unknown> }
+  /** A piece of the reply while it is being written; the `text` event after it carries the whole. */
+  | { type: 'text_delta'; text: string }
   | { type: 'text'; text: string }
   | {
       type: 'confirmation_required';
