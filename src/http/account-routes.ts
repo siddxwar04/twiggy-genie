@@ -111,8 +111,11 @@ export interface AccountRouteDeps {
 }
 
 /**
- * The address the request came from. The app trusts exactly one proxy hop (see app.ts), so
- * this is the address that hop reports, not a header the client can set to anything.
+ * The address the request came from. The app trusts a set number of proxy hops
+ * (TRUST_PROXY_HOPS, one unless set; see app.ts), so this is the address the outermost
+ * trusted hop reports, not a header the client can set to anything. With the wrong number
+ * it is a proxy's address, shared by every visitor, and the limits per address count them
+ * all together.
  */
 function clientAddress(req: Request): string {
   return req.ip ?? 'unknown';

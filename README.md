@@ -274,7 +274,7 @@ npm run eval -- --base-url https://...    # against a server that is already run
 
 ### Result
 
-One complete run exists: 25 December 2026, commit `2030be0`, model `gemini-3.5-flash-lite`, 48 cases played one at a time on a new local database. The commits after `2030be0` change documentation, one sentence in a test, and add the result files; they do not change the application. The numbers below are from [evals/results/2026-12-25T09-27-35-run1.md](evals/results/2026-12-25T09-27-35-run1.md) (the JSON file beside it has every case's checks and trace).
+One complete run exists: 25 December 2026, commit `2030be0`, model `gemini-3.5-flash-lite`, 48 cases played one at a time on a new local database. The commits after `2030be0` change documentation, one comment, one sentence in a test and a lint setting, and add the result files; they do not change what the application does. The numbers below are from [evals/results/2026-12-25T09-27-35-run1.md](evals/results/2026-12-25T09-27-35-run1.md) (the JSON file beside it has every case's checks and trace).
 
 | Measure | Value |
 |---|---|
