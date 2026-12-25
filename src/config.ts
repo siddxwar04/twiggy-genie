@@ -41,6 +41,10 @@ const envSchema = z.object({
   // Set by the hosting platform: the address the service has from outside. When it is present,
   // the service asks for its own health endpoint there so that a free instance stays awake.
   RENDER_EXTERNAL_URL: z.preprocess(emptyToUndefined, z.url().optional()),
+  // How many proxies of the hosting platform stand between a visitor and this process. The
+  // visitor's address is read that many entries from the end of X-Forwarded-For; a wrong
+  // number makes every visitor look like one address (a proxy's) to the sign-in limits.
+  TRUST_PROXY_HOPS: z.preprocess(emptyToUndefined, z.coerce.number().int().min(0).max(10).default(1)),
   LOG_LEVEL: z.preprocess(
     emptyToUndefined,
     z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
@@ -63,6 +67,7 @@ export interface Config {
   transcribeModel: string;
   llmDailyTokenCap: number;
   publicUrl: string | undefined;
+  trustProxyHops: number;
 }
 
 /** Reads and validates the environment once, at start-up. A bad value stops the process. */
@@ -91,5 +96,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       (parsed.TRANSCRIBE_VIA === 'chat' ? parsed.LLM_MODEL : 'gpt-4o-mini-transcribe'),
     llmDailyTokenCap: parsed.LLM_DAILY_TOKEN_CAP,
     publicUrl: parsed.RENDER_EXTERNAL_URL,
+    trustProxyHops: parsed.TRUST_PROXY_HOPS,
   };
 }

@@ -11,6 +11,8 @@ import {
   createAuthLimits,
   LOGIN_FAILURES_PER_ADDRESS,
   LOGIN_FAILURES_PER_EMAIL,
+  LOGIN_FAILURES_PER_EMAIL_EVERYWHERE,
+  LOGINS_PER_ADDRESS,
   REGISTRATIONS_PER_ADDRESS,
 } from '../src/http/auth-limits.ts';
 import { fixtureCopy } from './fixtures/catalogue.ts';
@@ -472,13 +474,58 @@ describe('the limiter, on its own', () => {
     expect(limits.startLogin('a@example.test', '10.0.0.1', at(AUTH_WINDOW_MS + 1))).toBe(60);
   });
 
-  it('does not count a successful sign-in against the address', () => {
+  it('does not count a successful sign-in as a failure of the address', () => {
     const limits = createAuthLimits();
-    for (let index = 0; index < LOGIN_FAILURES_PER_ADDRESS * 3; index += 1) {
+    for (let index = 0; index < LOGIN_FAILURES_PER_ADDRESS * 2; index += 1) {
       const email = `person${index}@example.test`;
       expect(limits.startLogin(email, '10.0.0.1', at(index))).toBe(0);
       limits.loginSucceeded(email, '10.0.0.1', at(index));
     }
+  });
+
+  it('a stranger who keeps failing on an email pauses only themselves, never its owner', () => {
+    // What a review of the first version showed: one wrong password a second for three
+    // hours kept the owner out the whole time. The owner signs in from another address.
+    const limits = createAuthLimits();
+    let ownerRefused = 0;
+    let strangerCounted = 0;
+    for (let second = 0; second < 3 * 60 * 60; second += 1) {
+      if (limits.startLogin('owner@example.test', '203.0.113.50', at(second * 1000)) === 0)
+        strangerCounted += 1;
+      if (second % 45 === 0) {
+        const startedAt = at(second * 1000 + 500);
+        if (limits.startLogin('owner@example.test', '198.51.100.7', startedAt) > 0) ownerRefused += 1;
+        else limits.loginSucceeded('owner@example.test', '198.51.100.7', startedAt);
+      }
+    }
+    expect(ownerRefused).toBe(0);
+    // The stranger still got only five tries per window.
+    expect(strangerCounted).toBe(LOGIN_FAILURES_PER_EMAIL * 18);
+  });
+
+  it('one email guessed from many addresses is still stopped, at the wider limit', () => {
+    const limits = createAuthLimits();
+    let counted = 0;
+    for (let machine = 0; machine < 30; machine += 1) {
+      for (let attempt = 0; attempt < LOGIN_FAILURES_PER_EMAIL; attempt += 1) {
+        if (limits.startLogin('owner@example.test', `10.1.0.${machine}`, at(counted)) === 0) counted += 1;
+      }
+    }
+    expect(counted).toBe(LOGIN_FAILURES_PER_EMAIL_EVERYWHERE);
+    // Another email is not affected by it.
+    expect(limits.startLogin('other@example.test', '10.1.0.200', at(1000))).toBe(0);
+  });
+
+  it('stops sign-ins from one address at a number, right password or not', () => {
+    const limits = createAuthLimits();
+    for (let index = 0; index < LOGINS_PER_ADDRESS; index += 1) {
+      expect(limits.startLogin('me@example.test', '10.0.0.1', at(index))).toBe(0);
+      limits.loginSucceeded('me@example.test', '10.0.0.1', at(index));
+    }
+    expect(limits.startLogin('me@example.test', '10.0.0.1', at(1000))).toBeGreaterThan(0);
+    // The same person from another address, and the same address ten minutes later, are fine.
+    expect(limits.startLogin('me@example.test', '10.0.0.2', at(1000))).toBe(0);
+    expect(limits.startLogin('me@example.test', '10.0.0.1', at(AUTH_WINDOW_MS + 100))).toBe(0);
   });
 
   it('allows the documented number of registrations from one address and refuses the next', () => {

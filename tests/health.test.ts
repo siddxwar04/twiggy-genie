@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import { hashToken } from '../src/auth/tokens.ts';
 import { loadConfig } from '../src/config.ts';
+import { forwardedCount } from '../src/http/app.ts';
+import { createAuthLimits } from '../src/http/auth-limits.ts';
 
 import { startTestApp } from './helpers/test-app.ts';
 
@@ -58,5 +60,77 @@ describe('health and fallbacks', () => {
       '0.0.0.0',
     );
     expect(loadConfig({}).host).toBe('127.0.0.1');
+  });
+});
+
+describe('the visitor address behind the hosting platform', () => {
+  it('counts the addresses of X-Forwarded-For without keeping any of them', () => {
+    expect(forwardedCount(undefined)).toBe(0);
+    expect(forwardedCount('')).toBe(0);
+    expect(forwardedCount('203.0.113.7')).toBe(1);
+    expect(forwardedCount('203.0.113.7, 10.0.0.1 ,10.0.0.2')).toBe(3);
+    expect(forwardedCount(['203.0.113.7', '10.0.0.1'])).toBe(2);
+  });
+
+  it('invariant 15: the request log line carries the count, never an address', async () => {
+    const app = await startTestApp();
+    try {
+      await fetch(`${app.baseUrl}/healthz`, { headers: { 'x-forwarded-for': '203.0.113.7, 198.51.100.9' } });
+      const line = app.logLines.map((entry) => JSON.parse(entry)).find((entry) => entry.msg === 'request');
+      expect(line.forwarded).toBe(2);
+      expect(app.logLines.join('')).not.toContain('203.0.113.7');
+      expect(app.logLines.join('')).not.toContain('198.51.100.9');
+    } finally {
+      await app.close();
+    }
+  });
+
+  /** Fails sign-in once per call, from a visitor whose address the platform's proxies report. */
+  const wrongPassword = (baseUrl: string, email: string, forwardedFor: string) =>
+    fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-for': forwardedFor },
+      body: JSON.stringify({ email, password: 'not the password, whatever it is' }),
+    }).then((response) => response.status);
+  const limits = () =>
+    createAuthLimits({
+      loginFailuresPerEmail: 100,
+      loginFailuresPerAddress: 2,
+      registrationsPerAddress: 100,
+      windowMs: 60_000,
+    });
+
+  it('with the right number of proxies, each visitor has an address of their own', async () => {
+    // Two proxies in front: the header ends with "<visitor>, <first proxy>".
+    const app = await startTestApp({ authLimits: limits(), trustProxyHops: 2 });
+    try {
+      const first = '203.0.113.7, 10.0.0.1';
+      expect(await wrongPassword(app.baseUrl, 'a@example.test', first)).toBe(401);
+      expect(await wrongPassword(app.baseUrl, 'b@example.test', first)).toBe(401);
+      expect(await wrongPassword(app.baseUrl, 'c@example.test', first)).toBe(429);
+      // Another visitor behind the same proxies is not held up by the first one.
+      expect(await wrongPassword(app.baseUrl, 'd@example.test', '198.51.100.9, 10.0.0.1')).toBe(401);
+      // An address the visitor writes in front of the header does not give them a new allowance.
+      expect(await wrongPassword(app.baseUrl, 'e@example.test', `192.0.2.44, ${first}`)).toBe(429);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('with too small a number, every visitor shares the proxy address (why the number must be measured)', async () => {
+    const app = await startTestApp({ authLimits: limits(), trustProxyHops: 1 });
+    try {
+      expect(await wrongPassword(app.baseUrl, 'a@example.test', '203.0.113.7, 10.0.0.1')).toBe(401);
+      expect(await wrongPassword(app.baseUrl, 'b@example.test', '203.0.113.7, 10.0.0.1')).toBe(401);
+      expect(await wrongPassword(app.baseUrl, 'c@example.test', '198.51.100.9, 10.0.0.1')).toBe(429);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('reads the number of proxies from the environment, 1 by default', () => {
+    expect(loadConfig({}).trustProxyHops).toBe(1);
+    expect(loadConfig({ TRUST_PROXY_HOPS: '3' }).trustProxyHops).toBe(3);
+    expect(() => loadConfig({ TRUST_PROXY_HOPS: 'many' })).toThrow();
   });
 });

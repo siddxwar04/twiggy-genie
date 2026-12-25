@@ -45,6 +45,7 @@ const { app, close } = createApp({
   model,
   transcriber,
   dailyTokenCap: config.llmDailyTokenCap,
+  trustProxyHops: config.trustProxyHops,
   webDir,
 });
 const listener = app.listen(config.port, config.host, (error?: Error) => {

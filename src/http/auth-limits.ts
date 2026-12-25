@@ -6,15 +6,24 @@
 // simply runs out, so nobody can shut a person out permanently by failing on their behalf.
 
 /**
- * Failed sign-ins allowed for one email in a window. Five is room for a few honest typing
- * slips, while a guesser gets 30 tries an hour instead of thousands.
+ * Failed sign-ins allowed for one email FROM ONE ADDRESS in a window. Five is room for a few
+ * honest typing slips, while a guesser gets 30 tries an hour instead of thousands.
  *
- * The trade-off: someone who knows an email can fail five times and so delay that person's
- * next sign-in by up to one window. That is why only FAILED attempts count for an email (a
- * person who signs in correctly never uses up their own allowance) and why the window is
- * short. Sessions that are already signed in keep working throughout.
+ * It is counted per address on purpose. Counted for the email alone, anyone who knew an
+ * email could fail five times every ten minutes from anywhere and keep its owner signed out
+ * for as long as they liked; a review of the first version showed exactly that. This way a
+ * stranger's failures pause the stranger. Only FAILED attempts count (a person who signs in
+ * correctly never uses up their own allowance), and sessions already signed in keep working.
  */
 export const LOGIN_FAILURES_PER_EMAIL = 5;
+
+/**
+ * Failed sign-ins allowed for one email from all addresses together. Without it, a guesser
+ * with many addresses would get five tries from each. It is the one count a group of
+ * addresses can use to delay somebody else's sign-in, so it is ten times the ordinary one:
+ * that takes fifty failures every ten minutes from at least ten addresses.
+ */
+export const LOGIN_FAILURES_PER_EMAIL_EVERYWHERE = 50;
 
 /**
  * Failed sign-ins allowed from one client address in a window, whatever emails they name.
@@ -23,6 +32,13 @@ export const LOGIN_FAILURES_PER_EMAIL = 5;
  * a college network).
  */
 export const LOGIN_FAILURES_PER_ADDRESS = 20;
+
+/**
+ * Sign-ins one address may attempt in a window, right or wrong. A correct password costs the
+ * same slow hash as a wrong one and adds a token row, so without this one registered
+ * account could keep the processor hashing all day.
+ */
+export const LOGINS_PER_ADDRESS = 60;
 
 /**
  * Accounts one client address may create in a window. Each costs one scrypt hash and one
@@ -40,6 +56,10 @@ export interface AuthLimitNumbers {
   loginFailuresPerAddress: number;
   registrationsPerAddress: number;
   windowMs: number;
+  /** Default: LOGIN_FAILURES_PER_EMAIL_EVERYWHERE. */
+  loginFailuresPerEmailEverywhere?: number;
+  /** Default: LOGINS_PER_ADDRESS. */
+  loginsPerAddress?: number;
 }
 
 const DEFAULT_NUMBERS: AuthLimitNumbers = {
@@ -52,12 +72,12 @@ const DEFAULT_NUMBERS: AuthLimitNumbers = {
 export interface AuthLimits {
   /**
    * Counts one sign-in attempt for this email and this address. Returns the seconds to
-   * wait when either is over its limit (nothing is counted then), else 0.
+   * wait when any of the limits is reached (nothing is counted then), else 0.
    */
   startLogin(email: string, address: string, now: Date): number;
   /**
-   * The attempt counted at `startedAt` had the right password: the email starts afresh,
-   * and the attempt no longer counts against the address.
+   * The attempt counted at `startedAt` had the right password: this email starts afresh
+   * at this address, and the attempt no longer counts as a failure anywhere.
    */
   loginSucceeded(email: string, address: string, startedAt: Date): void;
   /** Counts one registration from this address. Returns the seconds to wait when it is over its limit, else 0. */
@@ -125,24 +145,42 @@ function createSlidingWindow(limit: number, windowMs: number): SlidingWindow {
  * emails are registered.
  */
 export function createAuthLimits(numbers: AuthLimitNumbers = DEFAULT_NUMBERS): AuthLimits {
-  const failuresByEmail = createSlidingWindow(numbers.loginFailuresPerEmail, numbers.windowMs);
+  const failuresByEmailAtAddress = createSlidingWindow(numbers.loginFailuresPerEmail, numbers.windowMs);
+  const failuresByEmail = createSlidingWindow(
+    numbers.loginFailuresPerEmailEverywhere ?? LOGIN_FAILURES_PER_EMAIL_EVERYWHERE,
+    numbers.windowMs,
+  );
   const failuresByAddress = createSlidingWindow(numbers.loginFailuresPerAddress, numbers.windowMs);
+  const loginsByAddress = createSlidingWindow(
+    numbers.loginsPerAddress ?? LOGINS_PER_ADDRESS,
+    numbers.windowMs,
+  );
   const registrationsByAddress = createSlidingWindow(numbers.registrationsPerAddress, numbers.windowMs);
+  // Neither part can contain a space: the email was validated and the address is an IP.
+  const pairOf = (email: string, address: string) => `${address} ${email}`;
   return {
     startLogin(email, address, now) {
       const time = now.getTime();
+      const pair = pairOf(email, address);
       const wait = Math.max(
+        failuresByEmailAtAddress.waitSeconds(pair, time),
         failuresByEmail.waitSeconds(email, time),
         failuresByAddress.waitSeconds(address, time),
+        loginsByAddress.waitSeconds(address, time),
       );
       if (wait > 0) return wait;
+      failuresByEmailAtAddress.add(pair, time);
       failuresByEmail.add(email, time);
       failuresByAddress.add(address, time);
+      loginsByAddress.add(address, time);
       return 0;
     },
     loginSucceeded(email, address, startedAt) {
-      failuresByEmail.clear(email);
-      failuresByAddress.remove(address, startedAt.getTime());
+      const time = startedAt.getTime();
+      failuresByEmailAtAddress.clear(pairOf(email, address));
+      // Only this attempt is taken back: other people's failures on this email still count.
+      failuresByEmail.remove(email, time);
+      failuresByAddress.remove(address, time);
     },
     startRegistration(address, now) {
       const time = now.getTime();

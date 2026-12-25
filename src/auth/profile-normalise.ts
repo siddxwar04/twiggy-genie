@@ -362,10 +362,15 @@ function pickFields(input: Record<string, unknown>): PickedFields {
     // "location" is first of all another name for the city ("location": "Bombay"). Sent as
     // an object it may carry the point instead: "location": {"lat": 19.07, "lng": 72.87}.
     if (letters(key) === 'location' && isRecord(value)) {
+      let coordinates = 0;
       for (const [innerKey, innerValue] of Object.entries(value)) {
         const inner = coordinateForKey(innerKey);
-        if (inner) picked.point[inner].push(innerValue);
+        if (!inner) continue;
+        picked.point[inner].push(innerValue);
+        coordinates += 1;
       }
+      // A point is not a city: it must not stand in the way of a city stated elsewhere.
+      if (coordinates > 0) continue;
     }
     const field = fieldForKey(key);
     if (field) picked.values[field].push(value);
@@ -378,19 +383,47 @@ function hasAnyField(picked: PickedFields): boolean {
   return Object.values(picked.values).some((values) => values.length > 0);
 }
 
-/** The body itself, or the first object nested inside it that has a profile field: {"profile": {...}}. */
-function findProfile(value: unknown, depth = 0): PickedFields | null {
-  if (depth > MAX_DEPTH) return null;
-  if (isRecord(value)) {
-    const picked = pickFields(value);
-    if (hasAnyField(picked)) return picked;
-  }
-  if (typeof value !== 'object' || value === null) return null;
+/** How many nested objects are looked into for profile fields. A real body has a handful. */
+const MAX_OBJECTS_READ = 200;
+
+/**
+ * The profile fields of a body, wherever they are: beside each other at the top, or inside
+ * a nested object such as {"profile": {...}}, or some in each place.
+ *
+ * A field stated at an outer level wins; a field missing there is taken from the first
+ * nested object that states it. The first version took one level only, so a body like
+ * {"city": "Pune", "profile": {"diet": "jain", "allergens": ["peanut"]}} lost its diet and
+ * its allergens and the user came out unrestricted, which is the dangerous direction.
+ */
+function findProfile(value: unknown, depth = 0, read = { objects: 0 }): PickedFields | null {
+  if (depth > MAX_DEPTH || typeof value !== 'object' || value === null) return null;
+  read.objects += 1;
+  if (read.objects > MAX_OBJECTS_READ) return null;
+  let found = isRecord(value) ? pickFields(value) : null;
+  if (found && !hasAnyField(found)) found = null;
   for (const item of Object.values(value)) {
-    const found = findProfile(item, depth + 1);
-    if (found) return found;
+    if (found && isComplete(found)) break;
+    const inner = findProfile(item, depth + 1, read);
+    if (!inner) continue;
+    if (!found) {
+      found = inner;
+      continue;
+    }
+    for (const field of Object.keys(found.values) as ProfileField[]) {
+      if (found.values[field].length === 0) found.values[field] = inner.values[field];
+    }
+    if (found.point.lat.length === 0 && found.point.lng.length === 0) found.point = inner.point;
   }
-  return null;
+  return found;
+}
+
+/** Nothing is left to look for further in. */
+function isComplete(picked: PickedFields): boolean {
+  return (
+    Object.values(picked.values).every((values) => values.length > 0) &&
+    picked.point.lat.length > 0 &&
+    picked.point.lng.length > 0
+  );
 }
 
 function isStated(value: unknown): boolean {

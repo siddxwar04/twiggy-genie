@@ -124,6 +124,23 @@ describe('POST /api/eval/token', () => {
       [{ diet: 'vegetarian, no eggs', allergens: 'peanut sesame' }, 'veg', ['peanut']],
       [{ diet: 'no non-veg', allergens: ['no nuts'] }, 'veg', ['peanut', 'tree_nut']],
       [{ profile: { diet: 'jain', allergens: ['milk'] } }, 'jain', ['dairy']],
+      // Some fields at the top and the rest inside: every stated restriction is kept.
+      [{ city: 'Bengaluru', profile: { diet: 'jain', allergens: ['peanut'] } }, 'jain', ['peanut']],
+      [
+        { city: 'Bengaluru', budget: 400, user: { preferences: { diet: 'veg', allergens: ['egg'] } } },
+        'veg',
+        ['egg'],
+      ],
+      [
+        {
+          location: { lat: 12.9, lng: 77.6 },
+          profile: { diet: 'veg', allergens: ['soy'], city: 'Bengaluru' },
+        },
+        'veg',
+        ['soy'],
+      ],
+      // A field stated at the top is not replaced by a nested one; a missing one is filled in.
+      [{ diet: 'veg', profile: { diet: 'nonveg', allergens: ['gluten'] } }, 'veg', ['gluten']],
     ];
     for (const [profile, diet, allergens] of cases) {
       const token = await app.mintToken(profile);

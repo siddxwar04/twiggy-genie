@@ -98,6 +98,7 @@ export async function startTestApp(
     dailyTokenCap?: number;
     webDir?: string;
     authLimits?: AuthLimits;
+    trustProxyHops?: number;
   } = {},
 ): Promise<TestApp> {
   const database = await openTestDatabase();
@@ -119,6 +120,7 @@ export async function startTestApp(
     dailyTokenCap: options.dailyTokenCap,
     webDir: options.webDir,
     authLimits: options.authLimits ?? NO_AUTH_LIMITS,
+    trustProxyHops: options.trustProxyHops,
   });
   const listener = app.listen(0, '127.0.0.1');
   await new Promise((resolve) => listener.once('listening', resolve));

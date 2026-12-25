@@ -40,10 +40,19 @@ export interface AppDeps {
   webDir?: string;
   /** The limits on sign-ins and registrations. Default: the real ones; tests pass their own. */
   authLimits?: AuthLimits;
+  /** Proxies of the hosting platform in front of this process. Default 1. */
+  trustProxyHops?: number;
 }
 
 const CORS_HEADERS =
   'authorization, content-type, accept, mcp-protocol-version, mcp-session-id, mcp-method, mcp-name, last-event-id';
+
+/** The number of addresses in an X-Forwarded-For header (0 when there is none). */
+export function forwardedCount(header: string | string[] | undefined): number {
+  if (header === undefined) return 0;
+  return (Array.isArray(header) ? header.join(',') : header).split(',').filter((entry) => entry.trim() !== '')
+    .length;
+}
 
 export function createApp(deps: AppDeps): { app: Express; close(): Promise<void> } {
   const { database, logger } = deps;
@@ -55,8 +64,11 @@ export function createApp(deps: AppDeps): { app: Express; close(): Promise<void>
 
   const app = express();
   app.disable('x-powered-by');
-  // The hosting platform terminates TLS in front of us; trust its one proxy hop for client addresses.
-  app.set('trust proxy', 1);
+  // The hosting platform terminates TLS in front of us. A visitor's address is taken from
+  // X-Forwarded-For, counted from the end by the number of proxies we know are ours: a
+  // visitor can put anything at the front of that header, but cannot remove what our own
+  // proxies append.
+  app.set('trust proxy', deps.trustProxyHops ?? 1);
 
   // Every request gets an id that appears on all of its log lines and in a response header.
   // Only the path is logged: never the query string, headers or body.
@@ -74,6 +86,9 @@ export function createApp(deps: AppDeps): { app: Express; close(): Promise<void>
             path,
             status: res.statusCode,
             ms: Math.round(performance.now() - started),
+            // How many addresses X-Forwarded-For listed: a count, never the addresses. It shows
+            // how many proxies stand in front, which TRUST_PROXY_HOPS has to match.
+            forwarded: forwardedCount(req.headers['x-forwarded-for']),
           },
           'request',
         );
