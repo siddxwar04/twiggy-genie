@@ -1,19 +1,18 @@
 name: Keep awake
 
 # The live service runs on a free instance that sleeps after 15 minutes without a request,
-# and the first request to a sleeping instance is slow or fails. This asks for the health
-# endpoint (which does not touch the database) every five minutes.
+# and a request to a sleeping instance is answered with an error for about a minute while it
+# starts. Once running, the service keeps itself awake (src/keep-awake.ts). This workflow is
+# what wakes it: after the quiet hours of the night, and after any sleep it fell into.
 #
-# It stops for about three hours a night (02:30 to 05:30 IST) on purpose: the free plan
-# gives one workspace 750 instance hours a month, shared by all its free services, and a
-# service that never sleeps would use 744 of them in a 31-day month.
-#
-# Scheduled workflows can start late, so this narrows the sleeping time; it is no guarantee.
+# Scheduled workflows start late and are sometimes skipped, so this shortens the time the
+# instance is asleep; it is no guarantee.
 
 on:
   schedule:
-    # Minutes 2, 7, ... of the hours 00 to 20 UTC, which is 05:30 to 02:30 IST.
-    - cron: "2-59/5 0-20 * * *"
+    # Every ten minutes in the hours 00 to 20 UTC, which is 05:30 to 02:30 IST. The service
+    # is meant to sleep in the three hours after that (see src/keep-awake.ts for why).
+    - cron: "7-59/10 0-20 * * *"
   workflow_dispatch:
 
 permissions: {}
@@ -25,11 +24,13 @@ concurrency:
 jobs:
   ping:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 6
     steps:
-      - name: Request the health endpoint
+      # A sleeping instance answers 502 at once and needs about a minute to start, so the
+      # request is repeated for up to two and a half minutes.
+      - name: Request the health endpoint until it answers
         run: >-
           curl --silent --show-error --fail
-          --retry 3 --retry-delay 10 --retry-all-errors --max-time 90
+          --retry 10 --retry-delay 15 --retry-all-errors --max-time 60
           --output /dev/null --write-out 'status %{http_code} in %{time_total}s\n'
           https://twiggy-genie-5m8v.onrender.com/healthz

@@ -25,6 +25,9 @@ const envSchema = z.object({
     emptyToUndefined,
     z.coerce.number().int().min(0).max(1_000_000_000).default(3_000_000),
   ),
+  // Set by the hosting platform: the address the service has from outside. When it is present,
+  // the service asks for its own health endpoint there so that a free instance stays awake.
+  RENDER_EXTERNAL_URL: z.preprocess(emptyToUndefined, z.url().optional()),
   LOG_LEVEL: z.preprocess(
     emptyToUndefined,
     z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
@@ -44,6 +47,7 @@ export interface Config {
   llmModel: string;
   transcribeModel: string;
   llmDailyTokenCap: number;
+  publicUrl: string | undefined;
 }
 
 /** Reads and validates the environment once, at start-up. A bad value stops the process. */
@@ -67,5 +71,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     llmModel: parsed.LLM_MODEL,
     transcribeModel: parsed.TRANSCRIBE_MODEL,
     llmDailyTokenCap: parsed.LLM_DAILY_TOKEN_CAP,
+    publicUrl: parsed.RENDER_EXTERNAL_URL,
   };
 }

@@ -46,7 +46,7 @@ curl -s -X POST https://twiggy-genie-5m8v.onrender.com/mcp \
 
 The MCP endpoint is `https://twiggy-genie-5m8v.onrender.com/mcp`; send the token as `Authorization: Bearer TOKEN`. [docs/MCP_GUIDE.md](docs/MCP_GUIDE.md) shows a whole order from Python, the Python MCP SDK, and the configuration for an MCP client. The web app is at the same address in a browser.
 
-It is hosted on a free Render instance in Singapore with a Neon Postgres database in the same region. A free instance sleeps after 15 minutes without a request, and the first request after that is slow or fails while it wakes. A scheduled workflow (`.github/workflows/keep-awake.yml`) requests `/healthz` every five minutes between 05:30 and 02:30 IST to keep it awake in those hours. It pauses at night because the free plan's monthly instance hours do not cover a service that never sleeps, and scheduled workflows can start late, so a sleeping moment is still possible.
+It is hosted on a free Render instance in Singapore with a Neon Postgres database in the same region. A free instance sleeps after 15 minutes without a request, and a request to a sleeping instance is answered with an error for about a minute while it starts. Two things work against that. While it is running, the service asks for its own `/healthz` at its public address every ten minutes (`src/keep-awake.ts`). A scheduled workflow (`.github/workflows/keep-awake.yml`) asks from outside, which is what wakes it after a sleep. Both stay quiet from 02:30 to 05:30 IST, because the free plan's monthly instance hours do not cover a service that never sleeps. Scheduled workflows start late and are sometimes skipped (the first day, three ran in sixteen hours), so the instance can still be found asleep.
 
 ## How the parts fit
 
@@ -254,7 +254,7 @@ Design decisions and their reasons are in [docs/DECISIONS.md](docs/DECISIONS.md)
 ## Limits of what exists
 
 - **The assistant has had little exercise against the real model**, and no evaluation result is published (see "What has and has not been checked").
-- **The live instance can be asleep**: between 02:30 and 05:30 IST, and whenever the scheduled request that keeps it awake runs late. The first request to a sleeping instance is slow, and a client with a short timeout can fail on it.
+- **The live instance can be asleep**: between 02:30 and 05:30 IST, and after that until a request from outside has woken it. A request to a sleeping instance fails or is slow, and the one after it works.
 - **Delivery time is an estimate** to the centre of the restaurant's city, not to a street address. A profile's address is free text for display; nothing is geocoded.
 - **Order status follows a schedule** worked out when the order is placed. There is no restaurant or rider on the other end.
 - **Allergen information is the catalogue's list** for seven allergen names. It says nothing about how food is prepared.

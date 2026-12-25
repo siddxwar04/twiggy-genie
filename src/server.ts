@@ -6,6 +6,7 @@ import { createOpenAiTranscriber } from './agent/transcriber.ts';
 import { loadConfig } from './config.ts';
 import { openDatabase } from './db/client.ts';
 import { createApp } from './http/app.ts';
+import { startKeepAwake } from './keep-awake.ts';
 import { createLogger } from './logger.ts';
 
 const config = loadConfig();
@@ -54,17 +55,22 @@ const listener = app.listen(config.port, config.host, (error?: Error) => {
       database: database.driver,
       assistant: model?.name ?? 'off',
       voice: transcriber?.name ?? 'off',
+      keepAwake: config.publicUrl ? 'on' : 'off',
       webApp: webDir ? 'built' : 'not built',
     },
     'server listening',
   );
 });
 
+// Only where the hosting platform names a public address; never on a laptop or in a test.
+const stopKeepAwake = config.publicUrl ? startKeepAwake({ publicUrl: config.publicUrl, logger }) : () => {};
+
 let stopping = false;
 async function shutdown(signal: string): Promise<void> {
   if (stopping) return;
   stopping = true;
   logger.info({ signal }, 'shutting down');
+  stopKeepAwake();
   listener.close();
   await close();
   await database.close();
