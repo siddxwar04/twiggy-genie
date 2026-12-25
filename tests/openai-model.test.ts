@@ -153,6 +153,63 @@ describe('the OpenAI client', () => {
     },
   );
 
+  it("returns a provider's extra fields on a tool call unchanged, and adds none of its own", async () => {
+    const signed = { google: { thought_signature: 'opaque-value' } };
+    const { send, calls } = fakeFetch(200, {
+      choices: [
+        {
+          message: {
+            role: 'assistant',
+            tool_calls: [
+              {
+                id: 'call_a',
+                type: 'function',
+                function: { name: 'add_to_cart', arguments: '{"dish_id":"D9001"}' },
+                extra_content: signed,
+              },
+              {
+                id: 'call_b',
+                type: 'function',
+                function: { name: 'add_to_cart', arguments: '{"dish_id":"D9002"}' },
+              },
+            ],
+          },
+        },
+      ],
+    });
+    const model = createOpenAiModel({
+      apiKey: KEY,
+      model: 'another-model',
+      baseUrl: 'https://other.example/v1/',
+      fetch: send,
+    });
+    const reply = await model.complete({ messages: [{ role: 'user', text: 'two dishes' }], tools: TOOLS });
+    expect(reply.toolCalls).toEqual([
+      { id: 'call_a', name: 'add_to_cart', arguments: { dish_id: 'D9001' }, providerExtra: signed },
+      { id: 'call_b', name: 'add_to_cart', arguments: { dish_id: 'D9002' } },
+    ]);
+
+    // The next request carries the call back exactly as the provider signed it.
+    await model.complete({
+      messages: [
+        { role: 'user', text: 'two dishes' },
+        { role: 'assistant', text: '', toolCalls: reply.toolCalls },
+        { role: 'tool', callId: 'call_a', content: '{"ok":true}' },
+        { role: 'tool', callId: 'call_b', content: '{"ok":true}' },
+      ],
+      tools: TOOLS,
+    });
+    expect(calls[1]?.url).toBe('https://other.example/v1/chat/completions');
+    const sent = JSON.parse(String(calls[1]?.init.body)).messages[1].tool_calls;
+    expect(sent[0]).toEqual({
+      id: 'call_a',
+      type: 'function',
+      function: { name: 'add_to_cart', arguments: '{"dish_id":"D9001"}' },
+      extra_content: signed,
+    });
+    expect(sent[1]).not.toHaveProperty('extra_content');
+  });
+
   it('invariant 15: a network failure becomes a ModelError without the key or the cause', async () => {
     const send = (async () => {
       throw new Error(`connect failed for Bearer ${KEY}`);

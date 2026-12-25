@@ -75,6 +75,7 @@ function toWireMessage(message: ChatMessage): Record<string, unknown> {
                 id: call.id,
                 type: 'function',
                 function: { name: call.name, arguments: JSON.stringify(call.arguments) },
+                ...(call.providerExtra ? { extra_content: call.providerExtra } : {}),
               })),
             }
           : {}),
@@ -109,6 +110,8 @@ function readToolCalls(message: Record<string, unknown>): ToolCall[] {
       id: call.id,
       name: call.function.name,
       arguments: parseArguments(call.function.arguments),
+      // Kept as it came: the provider checks it when the call is sent back.
+      ...(isRecord(call.extra_content) ? { providerExtra: call.extra_content } : {}),
     });
   }
   return result;

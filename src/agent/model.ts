@@ -14,6 +14,12 @@ export interface ToolCall {
   id: string;
   name: string;
   arguments: Record<string, unknown>;
+  /**
+   * Fields the provider attached to this call and wants back unchanged with the next request
+   * (one provider signs its calls this way and refuses the conversation without it). The
+   * loop never reads it; it only travels with the call.
+   */
+  providerExtra?: Record<string, unknown>;
 }
 
 export type ChatMessage =
