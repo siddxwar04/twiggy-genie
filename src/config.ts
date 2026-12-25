@@ -24,8 +24,15 @@ const envSchema = z.object({
     emptyToUndefined,
     z.coerce.number().int().min(1).max(100_000).optional(),
   ),
-  // Speech to text for the microphone button; uses the same key and address.
-  TRANSCRIBE_MODEL: z.preprocess(emptyToUndefined, z.string().default('gpt-4o-mini-transcribe')),
+  // Speech to text for the microphone button; uses the same key and address. `transcriptions`
+  // asks the provider's transcription endpoint; `chat` lets a chat model listen to the
+  // recording, for a provider that has no such endpoint.
+  TRANSCRIBE_VIA: z.preprocess(
+    emptyToUndefined,
+    z.enum(['transcriptions', 'chat']).default('transcriptions'),
+  ),
+  // Empty means `gpt-4o-mini-transcribe` for `transcriptions` and the chat model for `chat`.
+  TRANSCRIBE_MODEL: z.preprocess(emptyToUndefined, z.string().optional()),
   // Tokens all users together may use in one UTC day.
   LLM_DAILY_TOKEN_CAP: z.preprocess(
     emptyToUndefined,
@@ -52,6 +59,7 @@ export interface Config {
   openAiBaseUrl: string;
   llmModel: string;
   llmRequestsPerMinute: number | undefined;
+  transcribeVia: 'transcriptions' | 'chat';
   transcribeModel: string;
   llmDailyTokenCap: number;
   publicUrl: string | undefined;
@@ -77,7 +85,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     openAiBaseUrl: parsed.OPENAI_BASE_URL,
     llmModel: parsed.LLM_MODEL,
     llmRequestsPerMinute: parsed.LLM_REQUESTS_PER_MINUTE,
-    transcribeModel: parsed.TRANSCRIBE_MODEL,
+    transcribeVia: parsed.TRANSCRIBE_VIA,
+    transcribeModel:
+      parsed.TRANSCRIBE_MODEL ??
+      (parsed.TRANSCRIBE_VIA === 'chat' ? parsed.LLM_MODEL : 'gpt-4o-mini-transcribe'),
     llmDailyTokenCap: parsed.LLM_DAILY_TOKEN_CAP,
     publicUrl: parsed.RENDER_EXTERNAL_URL,
   };

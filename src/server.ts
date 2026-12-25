@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 
 import { createOpenAiModel } from './agent/openai-model.ts';
-import { createOpenAiTranscriber } from './agent/transcriber.ts';
+import { createChatTranscriber, createOpenAiTranscriber } from './agent/transcriber.ts';
 import { loadConfig } from './config.ts';
 import { openDatabase } from './db/client.ts';
 import { createApp } from './http/app.ts';
@@ -29,7 +29,7 @@ const model = config.openAiApiKey
     })
   : null;
 const transcriber = config.openAiApiKey
-  ? createOpenAiTranscriber({
+  ? (config.transcribeVia === 'chat' ? createChatTranscriber : createOpenAiTranscriber)({
       apiKey: config.openAiApiKey,
       model: config.transcribeModel,
       baseUrl: config.openAiBaseUrl,

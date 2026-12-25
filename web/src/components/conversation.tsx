@@ -11,6 +11,7 @@ import {
 
 import { ApiError, transcribe } from '../lib/api.ts';
 import {
+  asWav,
   MAX_CLIP_MS,
   microphoneProblem,
   NOTHING_HEARD,
@@ -189,14 +190,18 @@ export function Composer({
   const autoStop = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // On leaving the page a recording in progress is dropped, and the microphone is released.
   const discarded = useRef(false);
-  useEffect(
-    () => () => {
+  // True between pressing the button and the browser handing over the microphone, so that a
+  // second press in that moment does not start a second recording.
+  const starting = useRef(false);
+  useEffect(() => {
+    // In development React mounts, unmounts and mounts again; the second mount starts fresh.
+    discarded.current = false;
+    return () => {
       discarded.current = true;
       clearTimeout(autoStop.current);
       if (recorder.current?.state === 'recording') recorder.current.stop();
-    },
-    [],
-  );
+    };
+  }, []);
 
   function stopRecording() {
     clearTimeout(autoStop.current);
@@ -205,7 +210,8 @@ export function Composer({
 
   async function startRecording() {
     const type = recordingType();
-    if (!type || voice !== 'idle') return;
+    if (!type || voice !== 'idle' || starting.current || recorder.current) return;
+    starting.current = true;
     setVoiceProblem(null);
     let stream: MediaStream;
     try {
@@ -213,15 +219,34 @@ export function Composer({
     } catch (error) {
       setVoiceProblem(microphoneProblem(error instanceof Error ? error.name : ''));
       return;
+    } finally {
+      starting.current = false;
+    }
+    const releaseMicrophone = () => {
+      for (const track of stream.getTracks()) track.stop();
+    };
+    // The page was left while the browser was still asking for the microphone.
+    if (discarded.current) {
+      releaseMicrophone();
+      return;
     }
     const pieces: Blob[] = [];
-    const session = new MediaRecorder(stream, { mimeType: type });
+    let session: MediaRecorder;
+    try {
+      session = new MediaRecorder(stream, { mimeType: type });
+      session.start();
+    } catch {
+      releaseMicrophone();
+      setVoiceProblem(microphoneProblem(''));
+      return;
+    }
     session.ondataavailable = (event) => {
       if (event.data.size > 0) pieces.push(event.data);
     };
     session.onstop = () => {
-      // The microphone is released as soon as the clip ends.
-      for (const track of stream.getTracks()) track.stop();
+      // The microphone is released as soon as the clip ends, however it ended.
+      clearTimeout(autoStop.current);
+      releaseMicrophone();
       recorder.current = null;
       if (discarded.current) return;
       const clip = new Blob(pieces, { type: plainType(type) });
@@ -231,7 +256,8 @@ export function Composer({
         return;
       }
       setVoice('working');
-      transcribe(clip)
+      asWav(clip)
+        .then((sound) => transcribe(sound))
         .then((heard) => {
           if (heard.trim() === '') setVoiceProblem(NOTHING_HEARD);
           else setText((typed) => withSpoken(typed, heard));
@@ -249,9 +275,11 @@ export function Composer({
         });
     };
     recorder.current = session;
-    session.start();
     setVoice('recording');
-    autoStop.current = setTimeout(stopRecording, MAX_CLIP_MS);
+    // The timer stops the recording it was set for, not whichever one is current by then.
+    autoStop.current = setTimeout(() => {
+      if (session.state === 'recording') session.stop();
+    }, MAX_CLIP_MS);
   }
 
   // The box grows with its text, up to six lines.
@@ -308,7 +336,8 @@ export function Composer({
             onChange={(event) => setText(event.target.value)}
             onKeyDown={onKeyDown}
           />
-          {canRecord && !chat.busy && (
+          {/* Stays while a recording is running, so it can always be stopped. */}
+          {canRecord && (!chat.busy || voice !== 'idle') && (
             <button
               type="button"
               className={`btn btn-secondary min-w-11 px-0 ${voice === 'recording' ? 'border-genie text-genie' : ''}`}

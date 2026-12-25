@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { microphoneProblem, plainType, recordingType, withSpoken } from '../web/src/lib/dictation.ts';
+import {
+  asWav,
+  microphoneProblem,
+  plainType,
+  recordingType,
+  wavFile,
+  withSpoken,
+} from '../web/src/lib/dictation.ts';
 
 import {
   allergenLine,
@@ -305,6 +312,31 @@ describe('speaking a message instead of typing it', () => {
   it('sends a recording under its plain type', () => {
     expect(plainType('audio/webm;codecs=opus')).toBe('audio/webm');
     expect(plainType('audio/mp4')).toBe('audio/mp4');
+  });
+
+  it('writes sound samples as a 16-bit, one-channel WAV file', async () => {
+    const file = wavFile(new Float32Array([0, 1, -1, 2, 0.5]), 16_000);
+    expect(file.type).toBe('audio/wav');
+    const bytes = new DataView(await file.arrayBuffer());
+    const text = (at: number) =>
+      String.fromCharCode(...[0, 1, 2, 3].map((index) => bytes.getUint8(at + index)));
+    expect([text(0), text(8), text(12), text(36)]).toEqual(['RIFF', 'WAVE', 'fmt ', 'data']);
+    expect(bytes.byteLength).toBe(44 + 5 * 2);
+    expect(bytes.getUint32(4, true)).toBe(36 + 10); // file length after this field
+    expect(bytes.getUint16(22, true)).toBe(1); // channels
+    expect(bytes.getUint32(24, true)).toBe(16_000); // samples a second
+    expect(bytes.getUint16(34, true)).toBe(16); // bits a sample
+    expect(bytes.getUint32(40, true)).toBe(10); // bytes of sound
+    // Silence, the loudest values either way, a value past the loudest (held at the top), and a half.
+    expect([0, 1, 2, 3, 4].map((index) => bytes.getInt16(44 + index * 2, true))).toEqual([
+      0, 32767, -32768, 32767, 16383,
+    ]);
+  });
+
+  it('where the browser cannot convert a recording, it is sent as it is', async () => {
+    // Node has no sound interface, like a browser without one.
+    const recording = new Blob([new Uint8Array(900)], { type: 'audio/webm' });
+    expect(await asWav(recording)).toBe(recording);
   });
 
   it('says in words why the microphone could not be used', () => {

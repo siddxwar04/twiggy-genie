@@ -1,7 +1,11 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { ModelError } from '../src/agent/model.ts';
-import { createOpenAiTranscriber, type Transcriber } from '../src/agent/transcriber.ts';
+import {
+  createChatTranscriber,
+  createOpenAiTranscriber,
+  type Transcriber,
+} from '../src/agent/transcriber.ts';
 import { MESSAGES_PER_WINDOW, WINDOW_MS } from '../src/http/chat-limits.ts';
 import { MAX_AUDIO_BYTES } from '../src/http/voice-routes.ts';
 import { type Json, startTestApp, type TestApp } from './helpers/test-app.ts';
@@ -78,6 +82,77 @@ describe('the transcription client', () => {
     const { send } = fakeFetch(200, { something: 'else' });
     const client = createOpenAiTranscriber({ apiKey: KEY, model: 'm', fetch: send });
     await expect(client.transcribe(CLIP, 'audio/wav')).rejects.toBeInstanceOf(ModelError);
+  });
+
+  describe('through a chat model, for a provider without a transcription endpoint', () => {
+    const HEARD = { choices: [{ message: { role: 'assistant', content: 'a plain dosa' } }] };
+
+    it('sends the recording as the only user content, with an instruction to write down and not to answer', async () => {
+      const { send, calls } = fakeFetch(200, HEARD);
+      const client = createChatTranscriber({
+        apiKey: KEY,
+        model: 'chat-model',
+        baseUrl: 'https://provider.example/v1/',
+        fetch: send,
+      });
+      expect(await client.transcribe(CLIP, 'audio/wav')).toBe('a plain dosa');
+
+      expect(calls[0]?.url).toBe('https://provider.example/v1/chat/completions');
+      expect(new Headers(calls[0]?.init.headers).get('authorization')).toBe(`Bearer ${KEY}`);
+      const body = JSON.parse(String(calls[0]?.init.body)) as {
+        model: string;
+        tools?: unknown;
+        messages: { role: string; content: unknown }[];
+      };
+      expect(body.model).toBe('chat-model');
+      // The model is given nothing it could call: a recording can only become text.
+      expect(body.tools).toBeUndefined();
+      expect(body.messages.map((message) => message.role)).toEqual(['system', 'user']);
+      expect(String(body.messages[0]?.content)).toMatch(/Do not answer/);
+      expect(body.messages[1]?.content).toEqual([
+        { type: 'input_audio', input_audio: { data: Buffer.from(CLIP).toString('base64'), format: 'wav' } },
+      ]);
+    });
+
+    it('refuses a format the chat model does not take, before anything is sent', async () => {
+      const { send, calls } = fakeFetch(200, HEARD);
+      const client = createChatTranscriber({ apiKey: KEY, model: 'm', fetch: send });
+      await expect(client.transcribe(CLIP, 'audio/webm')).rejects.toBeInstanceOf(ModelError);
+      expect(calls).toHaveLength(0);
+    });
+
+    it('a recording without words gives an empty transcript', async () => {
+      const { send } = fakeFetch(200, { choices: [{ message: { role: 'assistant', content: null } }] });
+      const client = createChatTranscriber({ apiKey: KEY, model: 'm', fetch: send });
+      expect(await client.transcribe(CLIP, 'audio/wav')).toBe('');
+    });
+
+    it('invariant 15: a refusal and a network failure carry neither the key nor the provider text', async () => {
+      const refused = fakeFetch(429, { error: { message: `Quota exceeded for key ${KEY}` } });
+      const first = (await createChatTranscriber({ apiKey: KEY, model: 'm', fetch: refused.send })
+        .transcribe(CLIP, 'audio/wav')
+        .catch((caught: unknown) => caught)) as ModelError;
+      expect(first).toBeInstanceOf(ModelError);
+      expect(first.status).toBe(429);
+      expect(first.retryable).toBe(true);
+      expect(first.message).not.toContain(KEY);
+      expect(first.message).not.toContain('Quota');
+
+      const broken = (async () => {
+        throw new TypeError(`fetch failed for Bearer ${KEY}`);
+      }) as typeof fetch;
+      const second = (await createChatTranscriber({ apiKey: KEY, model: 'm', fetch: broken })
+        .transcribe(CLIP, 'audio/wav')
+        .catch((caught: unknown) => caught)) as ModelError;
+      expect(second.message).not.toContain(KEY);
+      expect(second.cause).toBeUndefined();
+    });
+
+    it('an answer in another shape is an error', async () => {
+      const { send } = fakeFetch(200, { text: 'not a chat answer' });
+      const client = createChatTranscriber({ apiKey: KEY, model: 'm', fetch: send });
+      await expect(client.transcribe(CLIP, 'audio/wav')).rejects.toBeInstanceOf(ModelError);
+    });
   });
 });
 
