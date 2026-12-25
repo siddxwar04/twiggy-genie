@@ -463,8 +463,38 @@ async function findOrder(db: Db, user: AuthUser, orderId: string, lock: boolean)
   return order;
 }
 
-export async function trackOrder(db: Db, user: AuthUser, orderId: string, settings: OrderSettings) {
-  return orderView(db, await findOrder(db, user, orderId, false), settings.now());
+/**
+ * The caller's order with this id, or their most recent order when no id is given.
+ *
+ * "Where is my order?" is asked without an id far more often than with one, and a caller
+ * that has lost the id has no other way to get it back through the tools. Only an absent
+ * id means "the latest": an id that is given and matches nothing stays NOT_FOUND, so a
+ * mistyped id never shows a different order. Cancelling always needs the id.
+ */
+export async function trackOrder(
+  db: Db,
+  user: AuthUser,
+  orderId: string | undefined,
+  settings: OrderSettings,
+) {
+  const order =
+    orderId === undefined ? await latestOrder(db, user) : await findOrder(db, user, orderId, false);
+  return orderView(db, order, settings.now());
+}
+
+async function latestOrder(db: Db, user: AuthUser): Promise<OrderRow> {
+  const [order] = await db
+    .select()
+    .from(orders)
+    .where(eq(orders.userId, user.id))
+    .orderBy(desc(orders.placedAt), desc(orders.id))
+    .limit(1);
+  if (!order) {
+    throw new AppError('NOT_FOUND', 'You have not placed an order yet.', {
+      nextStep: 'Place an order first: add_to_cart, preview_order, then place_order.',
+    });
+  }
+  return order;
 }
 
 /**

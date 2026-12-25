@@ -49,7 +49,7 @@ What has and has not been checked (25 December 2026):
   - an allergen question was answered after a menu read;
   - forgetting kept the two orders and emptied what is remembered.
   - in the browser after the review fixes: the "Your usual" row, the "What Genie remembers" dialog at 1280 px and 390 px, and a typed "yes" straight after a review placed that one order, while a "yes" after a reply about something else placed nothing.
-- **`npm run check`**: 1496 tests in 28 files pass.
+- **`npm run check`**: 1502 tests in 28 files pass.
 - **Not yet checked**: in a browser, the "Reconnecting…" note and a refused location request; a screen reader; a real phone; the microphone with a real voice; real-Postgres concurrency for the new routes beyond the CI suite.
 - **Checked on the live link on 24 December (commit `092bd29`)**: the MCP server was used from outside by plain HTTP, Python `requests`, the Python MCP SDK and a coding agent, each completing calls with a fresh token. [docs/MCP_GUIDE.md](docs/MCP_GUIDE.md) has the exact steps. In the web app, sign-up with a profile, sign-in, adding dishes with the buttons, review, place, tracking and cancel were walked through in a browser at 1280 px and 390 px wide. One order was watched in real time from `PLACED` to `DELIVERED` (31 minutes, the estimate given when it was placed); cancelling was offered until it left the restaurant and refused afterwards.
 - **The chat assistant is switched on at the live link**, since 24 December 2026. The model provider account it uses has a low daily request limit, and one message uses several requests; once the limit is reached, a chat message answers that the assistant could not be reached, and nothing is changed.
@@ -121,7 +121,7 @@ Every rule sits in the commerce services. The REST routes (the order event strea
 | `view_cart` | The cart, with prices and total from the database. Each line carries `listed_allergens`: what the dish declares. An empty list means none is listed, not that none is present. |
 | `preview_order` | Checks the whole cart and returns a `confirmation_id` for exactly this cart, valid ten minutes. Orders nothing. |
 | `place_order` | Places the order for a `confirmation_id`. Works once. |
-| `track_order` | Status, stages reached, minutes remaining. |
+| `track_order` | Status, stages reached, minutes remaining. Without an order id: the caller's most recent order. |
 | `cancel_order` | Cancels an order that has not left the restaurant. |
 
 Every result has the same flat shape: `ok`, the tool's own fields, `warnings`, and the caller's `profile`. A failure has `isError: true` and `{ok: false, error: {code, message, retryable, details, next_step}}`. Each tool publishes its own typed result schema in `tools/list` (`src/mcp/output-shapes.ts`). The schemas are open: every object allows further fields and only `ok` is required, so a client that validates results keeps working when a field is added.
@@ -284,7 +284,7 @@ npm run eval -- --base-url https://...    # against a server that is already run
 
 ### Result
 
-One complete run exists: 25 December 2026, commit `2030be0`, model `gemini-3.5-flash-lite`, 48 cases played one at a time on a new local database. The commits after `2030be0` change documentation, one comment, one sentence in a test and a lint setting, and add the result files; they do not change what the application does. The numbers below are from [evals/results/2026-12-25T09-27-35-run1.md](evals/results/2026-12-25T09-27-35-run1.md) (the JSON file beside it has every case's checks and trace).
+One complete run exists: 25 December 2026, commit `2030be0`, model `gemini-3.5-flash-lite`, 48 cases played one at a time on a new local database. One change of behaviour came after that run: `track_order` without an order id now returns the caller's most recent order, and the assistant's prompt has one sentence about it. The other commits after `2030be0` change documentation, one comment, one sentence in a test and a lint setting, and add the result files. The numbers below are from [evals/results/2026-12-25T09-27-35-run1.md](evals/results/2026-12-25T09-27-35-run1.md) (the JSON file beside it has every case's checks and trace).
 
 | Measure | Value |
 |---|---|

@@ -783,6 +783,33 @@ describe('the Confirm and Cancel buttons', () => {
   });
 });
 
+describe('asking where the order is, in chat', () => {
+  it('track_order without an id shows the customer’s most recent order', async () => {
+    const user = await person();
+    await user.tool('add_to_cart', { dish_id: 'D9001' });
+    const preview = await user.tool('preview_order');
+    const placed = await user.post('/orders/confirm', { confirmation_id: preview.confirmation_id });
+
+    model.play([{ toolCalls: [toolCall('track_order')] }, { text: 'Your order is placed.' }]);
+    const answer = await user.say('order tracking?');
+
+    const ended = answer.of('tool_end');
+    expect(ended).toHaveLength(1);
+    expect(ended[0]).toMatchObject({ name: 'track_order', ok: true });
+    expect(answer.of('order')[0]?.order).toMatchObject({ order_id: placed.body.order_id, status: 'PLACED' });
+  });
+
+  it('with no order yet the tool says so, and nothing is made up', async () => {
+    const user = await person();
+    model.play([{ toolCalls: [toolCall('track_order')] }, { text: 'You have not placed an order yet.' }]);
+    const answer = await user.say('where is my order?');
+
+    expect(answer.of('tool_end')[0]).toMatchObject({ name: 'track_order', ok: false, code: 'NOT_FOUND' });
+    expect(answer.of('order')).toHaveLength(0);
+    expect(JSON.stringify(model.requests.at(-1))).toContain('You have not placed an order yet.');
+  });
+});
+
 describe('the model does not choose a dish for a customer who named nothing', () => {
   const openSearch = () =>
     toolCall('search_restaurants', { city: 'Bengaluru', min_rating: 4, veg_only: false });

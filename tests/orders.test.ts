@@ -533,6 +533,47 @@ describe('invariant 14: track_order and the order’s life', () => {
     });
   });
 
+  it('without an order id returns the caller’s most recent order', async () => {
+    const { user, id } = await readyToOrder();
+    const first = await user.place(id);
+    advance(120);
+    await user.add('D9002');
+    const second = await user.place((await user.preview()).confirmation_id as string);
+    expect(second.order_id).not.toBe(first.order_id);
+
+    for (const args of [{}, { order_id: '' }, { order_id: '   ' }]) {
+      const tracked = await user.call('track_order', args);
+      expect(tracked).toMatchObject({ ok: true, order_id: second.order_id, status: 'PLACED', total: 150 });
+    }
+    expect((await user.track(first.order_id)).order_id).toBe(first.order_id);
+  });
+
+  it('without an order id never shows another user’s order, and says so when there is none', async () => {
+    const { user: owner, id } = await readyToOrder();
+    await owner.place(id);
+    const other = await shopper();
+    const result = await other.call('track_order', {});
+    expect(result.ok).toBe(false);
+    expect(result.error.code).toBe('NOT_FOUND');
+    expect(result.error.message).toBe('You have not placed an order yet.');
+  });
+
+  it('an order id that matches nothing is not answered with the most recent order', async () => {
+    const { user, id } = await readyToOrder();
+    await user.place(id);
+    for (const orderId of ['ord_000000000000000000000000', 'ord_1', 'latest']) {
+      expect((await user.track(orderId)).error.code).toBe('NOT_FOUND');
+    }
+  });
+
+  it('cancel_order still needs the order id', async () => {
+    const { user, id } = await readyToOrder();
+    const order = await user.place(id);
+    const result = await user.call('cancel_order', {});
+    expect(result.ok).toBe(false);
+    expect((await user.track(order.order_id)).status).toBe('PLACED');
+  });
+
   it.each(['id', 'order', 'orderId'])('accepts the alias %s', async (alias) => {
     const { user, id } = await readyToOrder();
     const order = await user.place(id);

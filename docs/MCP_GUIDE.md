@@ -176,7 +176,7 @@ A client that reads the common `mcpServers` configuration connects with a URL an
 | 4 | `view_cart` | The cart with prices and total from the database. |
 | 5 | `preview_order` | Returns `confirmation_id`, `total` and `requires_second_confirmation`. Valid ten minutes, for exactly this cart. |
 | 6 | `place_order` | `{confirmation_id}`. When a second confirmation is required the first call answers `SECOND_CONFIRMATION_REQUIRED`; ask the person again, then call with `second_confirmation: true`. A repeated call answers `CONFIRMATION_ALREADY_USED` with the id of the order that exists and makes no second one. |
-| 7 | `track_order` | `{order_id}`: status, stages reached, minutes remaining. |
+| 7 | `track_order` | `{order_id?}`: status, stages reached, minutes remaining. Without `order_id` it returns the caller's most recent order (or `NOT_FOUND` when they have none). An id that matches nothing is `NOT_FOUND`, never another order. |
 | 8 | `cancel_order` | `{order_id}`: possible until the order is out for delivery. |
 
 Restaurant ids look like `R001`, dish ids like `D0001`. No tool accepts a delivery address, and no tool returns a restaurant's free-text description.
