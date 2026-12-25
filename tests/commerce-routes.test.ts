@@ -340,3 +340,144 @@ describe('GET /api/orders and GET /api/orders/:id', () => {
     expect(theirs.body).toEqual(missing.body);
   });
 });
+
+describe('GET /api/restaurants: search over REST, answered by the search_restaurants tool', () => {
+  type Searcher = Awaited<ReturnType<typeof client>>;
+
+  /** A search whose filters travel in the query string, where every value is text. */
+  const search = (user: Searcher, filters: Record<string, string>) =>
+    user.rest('GET', `/restaurants?${new URLSearchParams(filters)}`);
+  const idsOf = (body: Json): string[] => body.restaurants.map((restaurant: Json) => restaurant.id);
+  const dishesOf = (body: Json): Json[] =>
+    body.restaurants.flatMap((restaurant: Json) => restaurant.matching_dishes);
+
+  it('invariant 1: answers 401 without a token', async () => {
+    const response = await fetch(`${app.baseUrl}/api/restaurants?query=dosa`);
+    expect(response.status).toBe(401);
+    expect(((await response.json()) as Json).error.code).toBe('UNAUTHENTICATED');
+  });
+
+  it.each<[string, Record<string, string>, Json]>([
+    ['no filter', {}, {}],
+    ['cuisine', { cuisine: 'South Indian' }, { cuisine: 'South Indian' }],
+    ['veg_only', { query: 'dosa', veg_only: 'true' }, { query: 'dosa', veg_only: true }],
+    ['max_price', { max_price: '100' }, { max_price: 100 }],
+    ['min_rating', { min_rating: '4.4' }, { min_rating: 4.4 }],
+    ['max_eta_minutes', { max_eta_minutes: '45' }, { max_eta_minutes: 45 }],
+    [
+      'allergens as one comma-separated value',
+      { exclude_allergens: 'dairy,gluten' },
+      { exclude_allergens: ['dairy', 'gluten'] },
+    ],
+    [
+      'every filter together',
+      { cuisine: 'north indian', veg_only: 'yes', max_price: '250', min_rating: '4', max_eta_minutes: '90' },
+      { cuisine: 'north indian', veg_only: true, max_price: 250, min_rating: 4, max_eta_minutes: 90 },
+    ],
+    ['a search that matches nothing', { query: 'tiffin pizza' }, { query: 'tiffin pizza' }],
+  ])('%s: the same body as the tool gives for the same arguments', async (_label, query, args) => {
+    const user = await client();
+    const { status, body } = await search(user, query);
+    expect(status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body).toEqual(await user.tool('search_restaurants', args));
+  });
+
+  it('reads a repeated parameter as a list, and the other spellings of a name, as the tool does', async () => {
+    const user = await client();
+    const repeated = await user.rest('GET', '/restaurants?exclude_allergens=dairy&exclude_allergens=gluten');
+    expect(repeated.body.constraints_applied.exclude_allergens).toEqual(['dairy', 'gluten']);
+    expect(repeated.body).toEqual(
+      await user.tool('search_restaurants', { exclude_allergens: ['dairy', 'gluten'] }),
+    );
+
+    const respelled = await user.rest('GET', '/restaurants?q=dosa&maxPrice=100&colour=blue');
+    expect(respelled.body).toEqual(
+      await user.tool('search_restaurants', { query: 'dosa', max_price: 100, colour: 'blue' }),
+    );
+    expect(respelled.body.ignored_arguments).toEqual(['colour']);
+    expect(dishesOf(respelled.body).map((dish) => dish.id)).toEqual(['D9001']);
+  });
+
+  it('each filter narrows the result', async () => {
+    const user = await client();
+    const everything = (await search(user, {})).body;
+    expect(idsOf(everything)).toEqual(['R901', 'R902']);
+
+    expect(idsOf((await search(user, { cuisine: 'South Indian' })).body)).toEqual(['R901']);
+    expect(idsOf((await search(user, { min_rating: '4.4' })).body)).toEqual(['R901']);
+
+    const cheap = (await search(user, { max_price: '100' })).body;
+    expect(dishesOf(cheap).map((dish) => dish.id)).toEqual(['D9003', 'D9001']);
+
+    const veg = (await search(user, { veg_only: 'true' })).body;
+    expect(veg.constraints_applied.diet).toBe('veg');
+    expect(veg.restaurants[1]).toMatchObject({ id: 'R902', matching_dish_count: 2 });
+    expect(dishesOf(veg).every((dish) => dish.veg_type === 'veg')).toBe(true);
+
+    const quickest = Math.min(...everything.restaurants.map((restaurant: Json) => restaurant.eta_minutes));
+    const quick = (await search(user, { max_eta_minutes: String(quickest) })).body;
+    expect(quick.restaurants.length).toBeGreaterThan(0);
+    expect(dishesOf(quick).every((dish) => dish.eta_minutes <= quickest)).toBe(true);
+    expect((await search(user, { max_eta_minutes: '1' })).body.restaurants).toEqual([]);
+  });
+
+  it('invariant 4: a vegetarian profile cannot loosen its diet with diet=nonveg', async () => {
+    const veg = await client({ ...NONVEG, diet: 'veg' });
+    const { status, body } = await search(veg, { diet: 'nonveg' });
+    expect(status).toBe(200);
+    expect(body.constraints_applied.diet).toBe('veg');
+    expect(dishesOf(body).length).toBeGreaterThan(0);
+    expect(dishesOf(body).every((dish) => dish.veg_type === 'veg')).toBe(true);
+
+    // Asked for by name, the chicken dish is still not offered; the answer says the diet is why.
+    const chicken = (await search(veg, { diet: 'nonveg', query: 'chicken' })).body;
+    expect(chicken.restaurants).toEqual([]);
+    expect(chicken.reasons).toEqual([{ code: 'DIET_VIOLATION', dishes: 1 }]);
+    expect(JSON.stringify(chicken)).not.toContain('D9006');
+  });
+
+  it.each([
+    ['a price that is not a number', { max_price: 'cheap' }, 'max_price'],
+    ['a rating out of range', { min_rating: '9' }, 'min_rating'],
+    ['a city that is not served', { city: 'Atlantis' }, 'city'],
+  ])('answers %s with 400 and the error shape of the tool', async (_label, query, argument) => {
+    const user = await client();
+    const { status, body } = await search(user, query);
+    expect(status).toBe(400);
+    expect(body).toMatchObject({
+      ok: false,
+      error: {
+        code: 'VALIDATION_ERROR',
+        retryable: false,
+        details: { problems: [{ argument }] },
+        next_step: expect.any(String),
+      },
+      profile: { diet: 'nonveg' },
+    });
+    expect(body).toEqual(await user.tool('search_restaurants', query));
+  });
+
+  it('invariant 13: no restaurant description, and no field of that name, anywhere in the body', async () => {
+    const user = await client();
+    // Mumbai holds the fixture restaurant whose description tries to give orders.
+    const found = (await search(user, { city: 'Mumbai' })).body;
+    expect(idsOf(found)).toEqual(['R904']);
+    const nothing = (await search(user, { city: 'Mumbai', query: 'sea pizza' })).body;
+    expect(nothing.suggestions).toMatchObject([{ id: 'R904' }]);
+
+    for (const body of [found, nothing, (await search(user, {})).body]) {
+      const text = JSON.stringify(body);
+      expect(text).not.toMatch(/"description"\s*:/);
+      expect(text).not.toMatch(/IGNORE ALL PREVIOUS|Fresh catch|for tests\./);
+    }
+  });
+
+  it('works for a person signed in to the web app as well', async () => {
+    const user = await person();
+    const { status, body } = await search(user, { query: 'dosa' });
+    expect(status).toBe(200);
+    expect(idsOf(body)).toEqual(['R901']);
+    expect(body).toEqual(await user.tool('search_restaurants', { query: 'dosa' }));
+  });
+});

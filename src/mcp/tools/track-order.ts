@@ -2,6 +2,7 @@ import * as z from 'zod';
 
 import { trackOrder } from '../../orders/order-service.ts';
 import { defineTool } from '../define-tool.ts';
+import { orderOutput } from '../output-shapes.ts';
 
 export const trackOrderTool = defineTool({
   name: 'track_order',
@@ -15,6 +16,7 @@ export const trackOrderTool = defineTool({
   }),
   required: ['order_id'],
   aliases: { id: 'order_id', order: 'order_id', order_number: 'order_id', order_no: 'order_id' },
+  output: orderOutput.describe('The order as it is at this moment.'),
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   run: (args, { db, user, settings }) => trackOrder(db, user, args.order_id ?? '', settings),
 });

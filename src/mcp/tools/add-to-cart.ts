@@ -4,6 +4,7 @@ import { addToCart } from '../../cart/cart-service.ts';
 import { constraintAliases, constraintRequestFrom, constraintShape } from '../constraint-arguments.ts';
 import { defineTool } from '../define-tool.ts';
 import { asBoolean, asLowerCase, asNumber } from '../loose-values.ts';
+import { cartOutput } from '../output-shapes.ts';
 
 export const addToCartTool = defineTool({
   name: 'add_to_cart',
@@ -55,6 +56,7 @@ export const addToCartTool = defineTool({
     operation: 'mode',
     ...constraintAliases,
   },
+  output: cartOutput.describe('The cart after the change, with the total computed by the server.'),
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   run: (args, { db, user }) =>
     addToCart(

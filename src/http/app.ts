@@ -125,7 +125,7 @@ export function createApp(deps: AppDeps): { app: Express; close(): Promise<void>
   });
 
   app.use('/api', accountRoutes(database.db));
-  app.use('/api', commerceRoutes(database.db, settings));
+  app.use('/api', commerceRoutes(database.db, settings, logger));
   // The chat reaches the shop through `mcp`, the same entry function that serves POST /mcp.
   app.use(
     '/api',

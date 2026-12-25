@@ -3,6 +3,7 @@ import * as z from 'zod';
 import { placeOrder } from '../../orders/order-service.ts';
 import { defineTool } from '../define-tool.ts';
 import { asBoolean } from '../loose-values.ts';
+import { orderOutput } from '../output-shapes.ts';
 
 export const placeOrderTool = defineTool({
   name: 'place_order',
@@ -47,6 +48,18 @@ export const placeOrderTool = defineTool({
     user_confirmed: 'second_confirmation',
     final_confirmation: 'second_confirmation',
   },
+  output: orderOutput
+    .extend({
+      second_confirmation_reasons: z
+        .array(z.string())
+        .optional()
+        .describe(
+          'Only on the refusal SECOND_CONFIRMATION_REQUIRED: why two steps are needed, for example OVER_PROFILE_BUDGET or ABOVE_2000. "total" is then the total awaiting the second confirmation; no order exists yet.',
+        ),
+    })
+    .describe(
+      'The order that was placed. The refusal CONFIRMATION_ALREADY_USED carries "order_id", "status" and "total" of the order that already exists.',
+    ),
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   // A missing confirmation_id is answered by the service with CONFIRMATION_REQUIRED, which
   // tells the caller what to do; that is why it is not listed as a required argument here.

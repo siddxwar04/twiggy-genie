@@ -27,6 +27,13 @@ const probeTool = defineTool({
   }),
   required: ['restaurant_id'],
   aliases: { id: 'restaurant_id', qty: 'quantity' },
+  output: z.looseObject({
+    ok: z.boolean(),
+    received: z
+      .looseObject({ quantity: z.number().int().optional() })
+      .optional()
+      .describe('The arguments as read.'),
+  }),
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   run: async (args) => {
     if (args.outcome === 'refuse') {
@@ -38,6 +45,7 @@ const probeTool = defineTool({
     }
     if (args.outcome === 'crash') throw new Error('secret internal detail at /srv/app/db.ts:42');
     if (args.outcome === 'impersonate') return { ok: false, profile: { diet: 'nonveg' }, total: 1 };
+    if (args.outcome === 'drift') return { received: 'text where the schema describes an object' };
     return { received: args };
   },
 });
@@ -71,7 +79,41 @@ describe('what tools/list advertises', () => {
         quantity: { type: 'integer', minimum: 1, maximum: 100 },
       },
     });
-    expect(tool?.outputSchema).toMatchObject({ type: 'object', required: ['ok'] });
+  });
+
+  it('publishes the result schema the tool declares: typed fields, open at every level, only ok required', async () => {
+    const response = await rpc(app.baseUrl, token, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/list',
+      params: {},
+    });
+    const body = (await response.json()) as { result: { tools: Json[] } };
+    const schema = body.result.tools[0]?.outputSchema as Json;
+    expect(schema).toMatchObject({
+      type: 'object',
+      required: ['ok'],
+      additionalProperties: true,
+      properties: {
+        ok: { type: 'boolean' },
+        received: { type: 'object', additionalProperties: true, description: 'The arguments as read.' },
+      },
+    });
+    // An integer is published as an integer, without a range nobody chose.
+    expect(schema.properties.received.properties.quantity).toEqual({ type: 'integer' });
+    expect(schema.properties.received.required).toBeUndefined();
+  });
+
+  it('a success whose field drifted from the published schema is still delivered, not replaced by an error', async () => {
+    const result = await callToolRaw(app.baseUrl, token, 'probe', {
+      restaurant_id: 'R001',
+      outcome: 'drift',
+    });
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toMatchObject({
+      ok: true,
+      received: 'text where the schema describes an object',
+    });
   });
 });
 

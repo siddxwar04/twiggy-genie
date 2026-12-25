@@ -178,6 +178,45 @@ A client that reads the common `mcpServers` configuration connects with a URL an
 
 Restaurant ids look like `R001`, dish ids like `D0001`. No tool accepts a delivery address, and no tool returns a restaurant's free-text description.
 
+## Result schemas
+
+Each tool publishes its own `outputSchema` in `tools/list`: the fields of its result with their types and, where the meaning is not obvious, a description. This section and the next are checked by the automated tests named in them; they were added after the live run of 24 December described above.
+
+| Tool | Fields of a success |
+|---|---|
+| `search_restaurants` | `restaurants` (each with `matching_dishes`), `total_count`, `city`, `constraints_applied`, `eta_basis`, and `ignored_query_words` when words of the query were set aside; when nothing matched also `reasons`, `alternatives`, `suggestions`, `available_cuisines`, `unmatched_query_words` |
+| `get_menu` | `restaurant`, `dishes` (each with `orderable` and `blocked_reasons`), `dish_count`, `orderable_count`, `constraints_applied`, `eta_basis` |
+| `add_to_cart`, `view_cart` | `restaurant`, `items`, `total`, `currency`, `cart_version`, `constraints`, `within_profile_budget`, `within_stated_limit`, and `removed_items` when a tightened constraint took dishes out |
+| `preview_order` | `confirmation_id`, `expires_at`, `restaurant`, `items`, `total`, `currency`, `eta_minutes`, `eta_basis`, `cart_version`, `checks`, `requires_second_confirmation`, `second_confirmation_reasons` |
+| `place_order`, `track_order`, `cancel_order` | `order_id`, `status`, `total`, `currency`, `restaurant`, `items`, `placed_at`, `estimated_delivery_at`, `eta_minutes`, `timeline`, `can_cancel`, `channel`, and `cancelled_at` once cancelled |
+
+Every schema also describes what all results share: `ok`, `warnings`, `profile`, `ignored_arguments` and, for a refusal, `error` with `code`, `message`, `retryable`, `details` and `next_step`.
+
+How to read them:
+
+- Money (`price`, `unit_price`, `line_total`, `total`, `max_total`, `budget`) is an integer number of rupees. Times (`expires_at`, `placed_at`, `estimated_delivery_at`, `cancelled_at`, `timeline[].at`) are ISO 8601 strings in UTC.
+- `status` is one of `PLACED`, `ACCEPTED`, `PREPARING`, `OUT_FOR_DELIVERY`, `DELIVERED`, `CANCELLED`. Codes of errors, warnings and reasons are typed as strings, because new ones may be added.
+- A result is either a success or a refusal, so only `ok` is required. Read `ok` first: when it is `true` the fields of the table are present; when it is `false`, `error` is.
+- The schemas are open: every object allows fields that are not described. A client that validates results against the schema keeps working when a field is added.
+
+The server itself only checks that a result is an object with a boolean `ok`. That each schema fits what its tool really returns is checked in `tests/mcp-output-schemas.test.ts`: real successes and refusals of the tools are validated against the published schemas, and a whole order is run through the official TypeScript client (`@modelcontextprotocol/client` 2.6.0), which validates every successful result against the schema by itself.
+
+## Search over REST
+
+`GET /api/restaurants` answers a search without the MCP envelope. It takes the arguments of `search_restaurants` in the query string and returns exactly the body that tool returns for them, because it calls the tool's own code; the other spellings described below are read the same way. It needs the same bearer token.
+
+```bash
+curl -s "https://twiggy-genie-5m8v.onrender.com/api/restaurants?query=dosa&veg_only=true&max_price=200&min_rating=4&max_eta_minutes=45" \
+  -H "Authorization: Bearer TOKEN"
+# {"ok":true,"restaurants":[...],"total_count":...,"city":"Bengaluru","constraints_applied":{...},"warnings":[],"profile":{...}}
+```
+
+- Filters: `query`, `city`, `cuisine`, `max_price`, `min_rating`, `max_eta_minutes`, `price_band`, `min_spice_level`, `max_spice_level`, `open_only`, `limit`, and the constraints `diet`, `veg_only`, `jain_only`, `exclude_allergens` (one comma-separated value, or the parameter repeated) and `max_total`.
+- The profile's diet and allergens always apply. A constraint in the query string can only tighten them: `diet=nonveg` on a vegetarian profile changes nothing.
+- A success answers `200`. A refusal has the error shape shown above with an HTTP status: `400` for an invalid value, `401` without a valid token.
+
+Checked in `tests/commerce-routes.test.ts`.
+
 ## How arguments are read
 
 The names in `tools/list` are the ones to use. A caller that spells them another way is still understood where the meaning is certain:

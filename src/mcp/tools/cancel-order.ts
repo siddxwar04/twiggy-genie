@@ -2,6 +2,7 @@ import * as z from 'zod';
 
 import { cancelOrder } from '../../orders/order-service.ts';
 import { defineTool } from '../define-tool.ts';
+import { orderOutput } from '../output-shapes.ts';
 
 export const cancelOrderTool = defineTool({
   name: 'cancel_order',
@@ -15,6 +16,9 @@ export const cancelOrderTool = defineTool({
   }),
   required: ['order_id'],
   aliases: { id: 'order_id', order: 'order_id', order_number: 'order_id', order_no: 'order_id' },
+  output: orderOutput.describe(
+    'The order after it was cancelled. The refusal INVALID_STATE carries "order_id" and the "status" that prevented it.',
+  ),
   annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   run: (args, { db, user, settings }) => cancelOrder(db, user, args.order_id ?? '', settings),
 });

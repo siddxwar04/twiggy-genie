@@ -5,6 +5,9 @@ import { addToCart, removeOrderConstraint, viewCart } from '../cart/cart-service
 import type { Db } from '../db/client.ts';
 import { MAX_LINE_QUANTITY } from '../db/schema.ts';
 import { successBody } from '../envelope.ts';
+import { httpStatusFor } from '../errors.ts';
+import type { Logger } from '../logger.ts';
+import { searchRestaurantsTool } from '../mcp/tools/search-restaurants.ts';
 import { listOrders, previewOrder, trackOrder } from '../orders/order-service.ts';
 import type { OrderSettings } from '../policy/lifecycle.ts';
 import { NO_CONSTRAINT_REQUEST } from '../policy/requested-constraints.ts';
@@ -26,7 +29,7 @@ const cartItemSchema = z.object({
   replace_cart: z.boolean().optional(),
 });
 
-export function commerceRoutes(db: Db, settings: OrderSettings): Router {
+export function commerceRoutes(db: Db, settings: OrderSettings, logger: Logger): Router {
   const router = Router();
   const json = express.json({ limit: '4kb' });
   const signedIn = requireUser(db);
@@ -64,6 +67,15 @@ export function commerceRoutes(db: Db, settings: OrderSettings): Router {
   router.delete('/cart/constraints/allergens/:allergen', signedIn, webAccountOnly, async (req, res) => {
     const allergen = parse(z.enum(ALLERGENS), req.params.allergen);
     send(res, await removeOrderConstraint(db, currentUser(res), { kind: 'allergen', allergen }));
+  });
+
+  // Search over REST. The query string is handed to the search_restaurants tool as its
+  // arguments, so the filters are read, checked and answered by the one piece of code that
+  // answers the tool: the same body, the same refusals, and no rule written a second time.
+  router.get('/restaurants', signedIn, async (req, res) => {
+    const context = { user: currentUser(res), db, logger, settings };
+    const outcome = await searchRestaurantsTool.call(req.query, context);
+    res.status(outcome.isError ? httpStatusFor(outcome.code) : 200).json(outcome.body);
   });
 
   // The "View menu" button: every dish of one restaurant, each marked orderable or not.

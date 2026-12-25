@@ -6,6 +6,7 @@ import { searchRestaurants } from '../../search/search-service.ts';
 import { constraintAliases, constraintRequestFrom, constraintShape } from '../constraint-arguments.ts';
 import { defineTool } from '../define-tool.ts';
 import { asBoolean, asNumber } from '../loose-values.ts';
+import { searchOutput } from '../output-shapes.ts';
 
 const DEFAULT_LIMIT = 10;
 const MAX_LIMIT = 50;
@@ -70,6 +71,9 @@ export const searchRestaurantsTool = defineTool({
     spice_level: 'min_spice_level',
     ...constraintAliases,
   },
+  output: searchOutput.describe(
+    'The restaurants found, each with its matching dishes; or, when nothing matched, why and what else is available.',
+  ),
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   run: (args, { db, user }) =>
     searchRestaurants(

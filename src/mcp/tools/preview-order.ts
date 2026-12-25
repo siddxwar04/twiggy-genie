@@ -3,6 +3,7 @@ import * as z from 'zod';
 import { previewOrder } from '../../orders/order-service.ts';
 import { constraintAliases, constraintRequestFrom, constraintShape } from '../constraint-arguments.ts';
 import { defineTool } from '../define-tool.ts';
+import { previewOutput } from '../output-shapes.ts';
 
 export const previewOrderTool = defineTool({
   name: 'preview_order',
@@ -16,6 +17,9 @@ export const previewOrderTool = defineTool({
     'Any change to the cart makes the confirmation stale. Next: place_order.',
   input: z.object({ ...constraintShape }),
   aliases: { ...constraintAliases },
+  output: previewOutput.describe(
+    'What would be ordered and what it costs, with the confirmation for exactly this cart. Nothing is ordered yet.',
+  ),
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   run: (args, { db, user, settings }) => previewOrder(db, user, constraintRequestFrom(args), settings),
 });

@@ -3,6 +3,7 @@ import * as z from 'zod';
 import { getMenu } from '../../search/menu-service.ts';
 import { constraintAliases, constraintRequestFrom, constraintShape } from '../constraint-arguments.ts';
 import { defineTool } from '../define-tool.ts';
+import { menuOutput } from '../output-shapes.ts';
 
 export const getMenuTool = defineTool({
   name: 'get_menu',
@@ -23,6 +24,9 @@ export const getMenuTool = defineTool({
   }),
   required: ['restaurant_id'],
   aliases: { id: 'restaurant_id', restaurant: 'restaurant_id', rid: 'restaurant_id', ...constraintAliases },
+  output: menuOutput.describe(
+    'One restaurant and every dish of it, each marked orderable or not for this caller.',
+  ),
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   run: (args, { db, user }) => getMenu(db, user, args.restaurant_id ?? '', constraintRequestFrom(args)),
 });
