@@ -26,10 +26,10 @@ export const addToCartTool = defineTool({
       .optional()
       .describe('How many. Default 1. At most 100 of one dish.'),
     mode: z
-      .preprocess(asLowerCase, z.enum(['add', 'set']))
+      .preprocess(asLowerCase, z.enum(['add', 'set', 'remove']))
       .optional()
       .describe(
-        '"add" (default) adds to the quantity already in the cart. "set" replaces it; "set" with quantity 0 removes the dish.',
+        '"add" (default) adds to the quantity already in the cart. "set" replaces it; "set" with quantity 0, or "remove", takes the dish out.',
       ),
     replace_cart: z
       .preprocess(asBoolean, z.boolean())
@@ -43,9 +43,16 @@ export const addToCartTool = defineTool({
   aliases: {
     id: 'dish_id',
     item_id: 'dish_id',
+    menu_item_id: 'dish_id',
+    product_id: 'dish_id',
     dish: 'dish_id',
+    item: 'dish_id',
     qty: 'quantity',
     count: 'quantity',
+    amount: 'quantity',
+    units: 'quantity',
+    action: 'mode',
+    operation: 'mode',
     ...constraintAliases,
   },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -55,8 +62,9 @@ export const addToCartTool = defineTool({
       user,
       {
         dishId: args.dish_id ?? '',
-        quantity: args.quantity ?? 1,
-        mode: args.mode ?? 'add',
+        // "remove" is another way to write "set to 0".
+        quantity: args.mode === 'remove' ? 0 : (args.quantity ?? 1),
+        mode: args.mode === 'remove' ? 'set' : (args.mode ?? 'add'),
         replaceCart: args.replace_cart ?? false,
       },
       constraintRequestFrom(args),

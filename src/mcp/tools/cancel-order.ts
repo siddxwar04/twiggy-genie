@@ -14,7 +14,7 @@ export const cancelOrderTool = defineTool({
     order_id: z.string().max(80).optional().describe('The order_id returned by place_order.'),
   }),
   required: ['order_id'],
-  aliases: { id: 'order_id', order: 'order_id', orderId: 'order_id' },
+  aliases: { id: 'order_id', order: 'order_id', order_number: 'order_id', order_no: 'order_id' },
   annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   run: (args, { db, user, settings }) => cancelOrder(db, user, args.order_id ?? '', settings),
 });

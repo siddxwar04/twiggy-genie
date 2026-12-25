@@ -6,10 +6,12 @@ export const asNumber = (value: unknown): unknown =>
   typeof value === 'string' && /^\s*-?\d+(\.\d+)?\s*$/.test(value) ? Number(value) : value;
 
 export const asBoolean = (value: unknown): unknown => {
+  if (value === 1) return true;
+  if (value === 0) return false;
   if (typeof value !== 'string') return value;
   const text = value.trim().toLowerCase();
-  if (text === 'true' || text === 'yes') return true;
-  if (text === 'false' || text === 'no') return false;
+  if (text === 'true' || text === 'yes' || text === '1') return true;
+  if (text === 'false' || text === 'no' || text === '0') return false;
   return value;
 };
 

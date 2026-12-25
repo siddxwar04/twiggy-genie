@@ -162,14 +162,83 @@ describe('search_restaurants', () => {
         'allergens',
         'eta_minutes',
         'id',
+        'jain_friendly',
         'listed_allergens',
         'name',
         'price',
+        'restaurant_id',
         'spice_level',
         'veg_type',
       ].sort(),
     );
     expect(result.restaurants[0]).not.toHaveProperty('open_hours');
+  });
+
+  describe('filters under the other names callers use', () => {
+    const everyDish = (result: Json): Json[] =>
+      result.restaurants.flatMap((restaurant: Json) => restaurant.matching_dishes);
+
+    it('a dish row names its restaurant, as the dataset does', async () => {
+      const result = await search(NONVEG);
+      for (const restaurant of result.restaurants) {
+        for (const dish of restaurant.matching_dishes) expect(dish.restaurant_id).toBe(restaurant.id);
+      }
+    });
+
+    it.each([[{ veg_only: true }], [{ vegetarian: 'yes' }], [{ isVeg: 1 }], [{ veg_type: 'veg' }]])(
+      'invariant 4: %j shows a meat-eater vegetarian dishes only',
+      async (args) => {
+        const all = everyDish(await search(NONVEG));
+        expect(all.some((dish) => dish.veg_type !== 'veg')).toBe(true);
+        const result = await search(NONVEG, args);
+        expect(result.isError).toBe(false);
+        expect(result.ignored_arguments).toBeUndefined();
+        expect(everyDish(result).length).toBeGreaterThan(0);
+        expect(everyDish(result).every((dish) => dish.veg_type === 'veg')).toBe(true);
+      },
+    );
+
+    it.each([[{ jain_only: true }], [{ jain_friendly: true }], [{ veg_only: true, diet: 'jain' }]])(
+      'invariant 4: %j shows Jain-friendly vegetarian dishes only',
+      async (args) => {
+        const dishes = everyDish(await search(NONVEG, args));
+        expect(dishes.length).toBeGreaterThan(0);
+        expect(dishes.every((dish) => dish.veg_type === 'veg' && dish.jain_friendly === true)).toBe(true);
+      },
+    );
+
+    it('invariant 4: a flag cannot loosen the profile, and false changes nothing', async () => {
+      const jain = { ...VEG, diet: 'jain' };
+      const strict = everyDish(await search(jain));
+      for (const args of [{ veg_only: true }, { veg_only: false }, { jain_only: false }]) {
+        expect(everyDish(await search(jain, args)).map((dish) => dish.id)).toEqual(
+          strict.map((dish) => dish.id),
+        );
+      }
+    });
+
+    it('reads allergies, price_max and maxPrice like exclude_allergens and max_price', async () => {
+      const plain = await search(NONVEG, { exclude_allergens: ['dairy'], max_price: 200 });
+      for (const args of [
+        { allergies: ['dairy'], price_max: 200 },
+        { avoid_allergens: 'dairy', maxPrice: '200' },
+        { excludeAllergens: ['dairy'], max_dish_price: 200 },
+      ]) {
+        const result = await search(NONVEG, args);
+        expect(result.ignored_arguments).toBeUndefined();
+        expect(everyDish(result).map((dish) => dish.id)).toEqual(everyDish(plain).map((dish) => dish.id));
+      }
+      expect(everyDish(plain).every((dish) => !dish.allergens.includes('dairy') && dish.price <= 200)).toBe(
+        true,
+      );
+    });
+
+    it('options sent as empty text are options not given', async () => {
+      const plain = await search(NONVEG);
+      const result = await search(NONVEG, { query: '', cuisine: '', city: '', diet: '', max_price: '' });
+      expect(result.isError).toBe(false);
+      expect(ids(result)).toEqual(ids(plain));
+    });
   });
 
   it('is read-only: the cart keeps its version', async () => {

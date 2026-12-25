@@ -1,6 +1,6 @@
 import { normaliseAllergens, normaliseDiet } from '../auth/profile-normalise.ts';
 import { AppError } from '../errors.ts';
-import type { RequestedConstraints } from './rules.ts';
+import { type RequestedConstraints, stricterDiet } from './rules.ts';
 import { ALLERGENS, DIETS } from './vocabulary.ts';
 import type { Warning } from './warnings.ts';
 
@@ -42,6 +42,9 @@ const MEANS_ALL = /^(all|everything|all allergens|every allergen)$/;
 
 export function readConstraintRequest(input: {
   diet?: unknown;
+  /** "Vegetarian only" and "Jain only" as flags; true is one more statement of a diet. */
+  vegOnly?: boolean;
+  jainOnly?: boolean;
   excludeAllergens?: unknown;
   maxTotal?: unknown;
 }): ConstraintRequest {
@@ -74,8 +77,13 @@ export function readConstraintRequest(input: {
     });
   }
 
+  // A flag and a diet may both be sent; the stricter of the two statements is the request.
+  const flagged = input.jainOnly === true ? 'jain' : input.vegOnly === true ? 'veg' : null;
+  const statedDiet = diet?.diet ?? null;
+  const requestedDiet = flagged && statedDiet ? stricterDiet(statedDiet, flagged) : (flagged ?? statedDiet);
+
   return {
-    requested: { diet: diet?.diet ?? null, excludeAllergens: exclude, maxTotal },
+    requested: { diet: requestedDiet, excludeAllergens: exclude, maxTotal },
     untrackedAllergens: allergens.unknownAllergens,
   };
 }

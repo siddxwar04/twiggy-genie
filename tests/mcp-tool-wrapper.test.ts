@@ -138,6 +138,35 @@ describe.each<ProtocolEra>(['legacy', 'modern'])(
       expect(body.ignored_arguments).toEqual(['colour', 'constructor']);
     });
 
+    it.each(['restaurantId', 'restaurantID', 'restaurant-id', 'Restaurant_Id'])(
+      'reads a known name in another spelling: %s',
+      async (name) => {
+        const { isError, body } = await call({ [name]: 'R003', QTY: '2' });
+        expect(isError).toBe(false);
+        expect(body.received).toEqual({ restaurant_id: 'R003', quantity: 2 });
+        expect(body.ignored_arguments).toBeUndefined();
+      },
+    );
+
+    it('another spelling with a different value is a conflict, like any second name', async () => {
+      const { isError, body } = await call({ restaurant_id: 'R001', restaurantId: 'R999' });
+      expect(isError).toBe(true);
+      expect(body.error.details).toEqual({ arguments: ['restaurant_id', 'restaurantId'] });
+    });
+
+    it('an optional argument sent as empty text was not given', async () => {
+      const { isError, body } = await call({ restaurant_id: 'R001', outcome: '  ', quantity: '' });
+      expect(isError).toBe(false);
+      expect(body.received).toEqual({ restaurant_id: 'R001' });
+    });
+
+    it('a refusal also names the arguments that were not read', async () => {
+      const { isError, body } = await call({ restaurant_id: 'R001', outcome: 'refuse', colour: 'blue' });
+      expect(isError).toBe(true);
+      expect(body.error.code).toBe('CONFIRMATION_ALREADY_USED');
+      expect(body.ignored_arguments).toEqual(['colour']);
+    });
+
     it('refuses one argument sent under two names with different values', async () => {
       const { isError, body } = await call({ restaurant_id: 'R001', id: 'R999' });
       expect(isError).toBe(true);

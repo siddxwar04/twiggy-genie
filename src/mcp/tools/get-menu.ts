@@ -22,7 +22,7 @@ export const getMenuTool = defineTool({
     ...constraintShape,
   }),
   required: ['restaurant_id'],
-  aliases: { id: 'restaurant_id', restaurant: 'restaurant_id', ...constraintAliases },
+  aliases: { id: 'restaurant_id', restaurant: 'restaurant_id', rid: 'restaurant_id', ...constraintAliases },
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   run: (args, { db, user }) => getMenu(db, user, args.restaurant_id ?? '', constraintRequestFrom(args)),
 });

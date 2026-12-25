@@ -30,13 +30,22 @@ export const placeOrderTool = defineTool({
   }),
   aliases: {
     confirmation_token: 'confirmation_id',
+    confirmation_code: 'confirmation_id',
     confirmation: 'confirmation_id',
-    confirmationId: 'confirmation_id',
+    confirm_id: 'confirmation_id',
+    preview_id: 'confirmation_id',
     token: 'confirmation_id',
     id: 'confirmation_id',
+    // Every name here is a caller saying "the user confirmed again". None of them places an
+    // order by itself: the service still wants the first step recorded before it.
     confirm: 'second_confirmation',
     confirmed: 'second_confirmation',
-    secondConfirmation: 'second_confirmation',
+    second_confirm: 'second_confirmation',
+    double_confirm: 'second_confirmation',
+    double_confirmation: 'second_confirmation',
+    confirm_again: 'second_confirmation',
+    user_confirmed: 'second_confirmation',
+    final_confirmation: 'second_confirmation',
   },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   // A missing confirmation_id is answered by the service with CONFIRMATION_REQUIRED, which

@@ -277,6 +277,29 @@ describe('add_to_cart input', () => {
     },
   );
 
+  it.each(['dishId', 'dishID', 'menu_item_id', 'itemId', 'product_id', 'item'])(
+    'reads the dish id sent as %s',
+    async (name) => {
+      const user = await shopper();
+      const cart = await user.add({ [name]: 'D9001', amount: 2 });
+      expect(cart.isError).toBe(false);
+      expect(lines(cart)).toEqual(['D9001×2']);
+      expect(cart.ignored_arguments).toBeUndefined();
+    },
+  );
+
+  it.each([[{ mode: 'remove' }], [{ action: 'remove' }], [{ operation: 'REMOVE', quantity: 5 }]])(
+    'takes a dish out when asked to with %j, and never adds one',
+    async (how) => {
+      const user = await shopper();
+      await user.add({ dish_id: 'D9001', quantity: 2 });
+      await user.add({ dish_id: 'D9002' });
+      const cart = await user.add({ dish_id: 'D9001', ...how });
+      expect(cart.isError).toBe(false);
+      expect(lines(cart)).toEqual(['D9002×1']);
+    },
+  );
+
   it('asks for the dish id when it is missing', async () => {
     const user = await shopper();
     expect((await user.add({ quantity: 2 })).error).toMatchObject({

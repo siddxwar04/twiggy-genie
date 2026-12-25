@@ -145,6 +145,7 @@ export function restaurantSummary(restaurant: RestaurantRecord) {
 export function dishSummary(dish: DishRecord, eta: number) {
   return {
     id: dish.id,
+    restaurant_id: dish.restaurantId,
     name: dish.name,
     price: dish.price,
     veg_type: dish.vegType,
@@ -169,9 +170,11 @@ export function restaurantBrief(restaurant: RestaurantRecord) {
 export function dishBrief(dish: DishRecord, eta: number) {
   return {
     id: dish.id,
+    restaurant_id: dish.restaurantId,
     name: dish.name,
     price: dish.price,
     veg_type: dish.vegType,
+    jain_friendly: dish.jainFriendly,
     spice_level: dish.spiceLevel,
     listed_allergens: dish.allergens,
     allergens: dish.allergens,

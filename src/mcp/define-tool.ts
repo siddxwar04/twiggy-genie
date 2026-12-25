@@ -9,7 +9,8 @@ import type { Logger } from '../logger.ts';
 import type { OrderSettings } from '../policy/lifecycle.ts';
 
 // One wrapper for every tool, so all eight behave the same way at the edges:
-//   - aliases are accepted, numeric strings are coerced, unknown arguments are ignored and echoed;
+//   - aliases and other spellings of a name (restaurantId, restaurant-id) are accepted, numeric
+//     strings are coerced, unknown arguments are ignored and echoed;
 //   - a missing or malformed argument is answered in OUR error shape with a stable code;
 //   - the handler only ever calls a commerce service — there are no business rules here.
 
@@ -102,6 +103,17 @@ const sameValue = (a: unknown, b: unknown) =>
   JSON.stringify(a) === JSON.stringify(b) ||
   (typeof a !== 'object' && typeof b !== 'object' && String(a).trim() === String(b).trim());
 
+/** "restaurantId", "restaurantID" and "restaurant-id" are all read as "restaurant_id". */
+const snakeCase = (name: string) =>
+  name
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/[-\s]+/g, '_')
+    .toLowerCase();
+
+/** An optional argument sent as null or as empty text was not given. */
+const notGiven = (value: unknown) =>
+  value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
+
 /**
  * Maps aliases to canonical names, drops nulls, and separates the arguments we do not know.
  * When one argument arrives under two names with different values the call is refused
@@ -110,21 +122,26 @@ const sameValue = (a: unknown, b: unknown) =>
 function sortArguments<Shape extends z.ZodRawShape>(spec: ToolSpec<Shape>, raw: Record<string, unknown>) {
   const known: Record<string, unknown> = {};
   const ignored: string[] = [];
-  const aliases: Record<string, string> = spec.aliases ?? {};
+  const aliases: Record<string, string> = { ...spec.aliases };
   const cameAs: Record<string, string> = {};
   let conflict: [string, string] | null = null;
 
   // Object.hasOwn, not `in`: an argument named "constructor" must not match something inherited.
   for (const [key, value] of Object.entries(raw)) {
     if (Object.hasOwn(spec.input.shape, key)) {
-      if (value !== null) known[key] = value;
-    } else if (!Object.hasOwn(aliases, key)) {
-      ignored.push(key);
+      if (!notGiven(value)) known[key] = value;
+      continue;
     }
+    if (Object.hasOwn(aliases, key)) continue;
+    // A name we do not know may be a known one in another spelling; it is then one more alias.
+    const respelled = snakeCase(key);
+    if (Object.hasOwn(spec.input.shape, respelled)) aliases[key] = respelled;
+    else if (Object.hasOwn(aliases, respelled)) aliases[key] = aliases[respelled] as string;
+    else ignored.push(key);
   }
   for (const [alias, canonical] of Object.entries(aliases)) {
     const value = Object.hasOwn(raw, alias) ? raw[alias] : undefined;
-    if (value === undefined || value === null) continue;
+    if (notGiven(value)) continue;
     if (!Object.hasOwn(known, canonical) || isEmpty(known[canonical])) {
       if (Object.hasOwn(known, canonical)) ignored.push(cameAs[canonical] ?? canonical);
       known[canonical] = value;
@@ -222,7 +239,11 @@ export function defineTool<Shape extends z.ZodRawShape>(spec: ToolSpec<Shape>): 
               context.logger.error({ tool: spec.name, err: error }, 'tool failed');
             const appError = toAppError(error);
             log(appError.code);
-            return toolResult(failureBody(context.user, appError), true);
+            const body = failureBody(context.user, appError);
+            // Said on a refusal too: a flag sent under a name we do not read is the usual reason
+            // a caller gets the same refusal twice.
+            if (ignored.length > 0) body.ignored_arguments = ignored;
+            return toolResult(body, true);
           }
         },
       );

@@ -412,6 +412,33 @@ describe('invariant 10: the second confirmation', () => {
     expect(await user.orderRows()).toHaveLength(1);
   });
 
+  it.each([
+    ['second_confirm', true],
+    ['double_confirm', 'yes'],
+    ['confirm_again', 1],
+    ['user_confirmed', '1'],
+    ['secondConfirmation', true],
+    ['final_confirmation', 'TRUE'],
+  ])('reads the second step sent as %s, and still never on the first call', async (name, value) => {
+    const { user, id } = await bigOrder();
+    const first = await user.place(id, { [name]: value });
+    expect(first.error.code).toBe('SECOND_CONFIRMATION_REQUIRED');
+    expect(await user.orderRows()).toEqual([]);
+
+    const order = await user.place(id, { [name]: value });
+    expect(order).toMatchObject({ status: 'PLACED', total: 2200 });
+    expect(await user.orderRows()).toHaveLength(1);
+  });
+
+  it('a flag sent under a name that is not read is named in the refusal', async () => {
+    const { user, id } = await bigOrder();
+    await user.place(id);
+    const again = await user.place(id, { please: true });
+    expect(again.error.code).toBe('SECOND_CONFIRMATION_REQUIRED');
+    expect(again.ignored_arguments).toEqual(['please']);
+    expect(await user.orderRows()).toEqual([]);
+  });
+
   it('needs two steps above the profile budget, even for a small total', async () => {
     const user = await shopper({ ...NONVEG, budget: 100 });
     await user.add('D9002');
