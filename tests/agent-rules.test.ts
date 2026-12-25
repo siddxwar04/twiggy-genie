@@ -643,6 +643,37 @@ describe('honest wording about allergens', () => {
   });
 });
 
+describe('a snapshot the model copied into its reply', () => {
+  const STATE = '<state>\n{"profile":{"diet":"nonveg"},"cart":{"items":[]},"memory":null}\n</state>';
+
+  it('is taken out, and the rest of the reply is kept', () => {
+    expect(honestWording(`${STATE}\n\nNothing is remembered yet. What would you like today?`)).toBe(
+      'Nothing is remembered yet. What would you like today?',
+    );
+    expect(honestWording(`Here you go. ${STATE} Anything else?`)).toBe('Here you go. Anything else?');
+    // A block that never closes is dropped to the end.
+    expect(honestWording('Sure. <state>\n{"profile":')).toBe('Sure. ');
+  });
+
+  it('is never shown while the reply streams, however the pieces fall', () => {
+    const reply = `${STATE}\n\nNothing is remembered yet from your earlier orders. What would you like to have today?`;
+    for (const size of [1, 2, 3, 5, 8, 13, 50]) {
+      let shown = '';
+      const seen: string[] = [];
+      const stream = wordingStream((piece) => {
+        shown += piece;
+        seen.push(shown);
+      });
+      for (let at = 0; at < reply.length; at += size) stream.push(reply.slice(at, at + size));
+      expect(stream.end()).toBe(
+        'Nothing is remembered yet from your earlier orders. What would you like to have today?',
+      );
+      expect(shown).toBe(stream.end());
+      expect(seen.some((text) => text.includes('<') || text.includes('profile'))).toBe(false);
+    }
+  });
+});
+
 describe('a reply corrected while it streams', () => {
   const REPLIES = [
     'I added Jeera Rice, keeping it vegetarian and dairy-free as requested. Please check the review.',

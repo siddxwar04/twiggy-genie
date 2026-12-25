@@ -79,11 +79,20 @@ function supported(claim: string): string {
 }
 
 /**
- * The reply with every claim that an allergen is absent put in the words the data supports.
- * Nothing else is changed. It works on allergen names, not on a list of known sentences.
+ * The snapshot the model is given at the start of a turn, when a model copies it into its
+ * answer. A model asked for "my usual" with nothing remembered began its reply with the
+ * whole block. It is the customer's own profile and cart, so nothing leaked, but it is not
+ * something to show. An unfinished block runs to the end of the text.
+ */
+const STATE_BLOCK = /<state>[\s\S]*?(?:<\/state>\s*|$)/giu;
+
+/**
+ * The reply as it is shown: without a copied snapshot, and with every claim that an allergen
+ * is absent put in the words the data supports. Nothing else is changed. It works on
+ * allergen names, not on a list of known sentences.
  */
 export function honestWording(text: string): string {
-  return text.replace(CLAIM, (whole: string, ...rest: unknown[]) => {
+  return text.replace(STATE_BLOCK, '').replace(CLAIM, (whole: string, ...rest: unknown[]) => {
     const groups = rest.at(-1) as Partial<Record<'be' | 'run' | 'thing' | 'listed' | 'allergy', string>>;
     const thing = groups.thing?.trim();
     const be = groups.be?.trim();
@@ -120,9 +129,14 @@ function startOfLastWords(text: string): number {
  */
 function shownLength(text: string): number {
   let cut = startOfLastWords(text);
-  for (const claim of text.matchAll(CLAIM)) {
-    if (claim.index < cut && claim.index + claim[0].length > cut) cut = claim.index;
+  for (const pattern of [STATE_BLOCK, CLAIM]) {
+    for (const found of text.matchAll(pattern)) {
+      if (found.index < cut && found.index + found[0].length > cut) cut = found.index;
+    }
   }
+  // The opening of a snapshot may itself be arriving in pieces ("<sta").
+  const opening = /<(?:s(?:t(?:a(?:te?)?)?)?)?$/iu.exec(text.slice(0, cut));
+  if (opening) cut = opening.index;
   // "not" decides whether the words after it are a claim, so it is not shown before them.
   const before = /(?:\b(?:not|never)|n't)\s*$/iu.exec(text.slice(0, cut));
   return before ? before.index : cut;

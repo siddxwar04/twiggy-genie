@@ -110,6 +110,11 @@ const lineItem = open({
   unit_price: rupees('The price of one'),
   quantity: z.number().int(),
   line_total: rupees('unit_price times quantity'),
+  listed_allergens: z
+    .array(z.string())
+    .describe(
+      'Cart lines only: the allergens the dish declares. An empty list means none is listed, not that none is present.',
+    ),
 });
 
 const removedItems = z

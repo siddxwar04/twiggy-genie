@@ -34,6 +34,12 @@ export interface CartLine {
   unit_price: number;
   quantity: number;
   line_total: number;
+  /**
+   * The allergens the dish declares, as in a search or menu result. They are on the line so
+   * that a question about a dish already in the cart is answered from data: a model asked
+   * "is that dairy-free?" answered from memory and was wrong.
+   */
+  listed_allergens: Allergen[];
 }
 
 export interface RemovedItem {
@@ -172,6 +178,7 @@ export async function viewCart(db: Db, user: AuthUser): Promise<CartView> {
       unit_price: line.dish.price,
       quantity: line.quantity,
       line_total: line.dish.price * line.quantity,
+      listed_allergens: line.dish.allergens,
     })),
     total,
     currency: 'INR',

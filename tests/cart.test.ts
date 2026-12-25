@@ -59,7 +59,16 @@ describe('add_to_cart', () => {
     expect(cart).toMatchObject({
       ok: true,
       restaurant: { id: 'R901', name: 'Test Tiffin House', city: 'Bengaluru', is_open: true },
-      items: [{ dish_id: 'D9001', name: 'Plain Dosa', unit_price: 90, quantity: 1, line_total: 90 }],
+      items: [
+        {
+          dish_id: 'D9001',
+          name: 'Plain Dosa',
+          unit_price: 90,
+          quantity: 1,
+          line_total: 90,
+          listed_allergens: [],
+        },
+      ],
       total: 90,
       currency: 'INR',
       cart_version: before.cart_version + 1,
@@ -117,7 +126,14 @@ describe('add_to_cart', () => {
       line_total: 1,
     });
     expect(cart.items).toEqual([
-      { dish_id: 'D9002', name: 'Paneer Dosa', unit_price: 150, quantity: 3, line_total: 450 },
+      {
+        dish_id: 'D9002',
+        name: 'Paneer Dosa',
+        unit_price: 150,
+        quantity: 3,
+        line_total: 450,
+        listed_allergens: ['dairy'],
+      },
     ]);
     expect(cart.total).toBe(450);
     expect(cart.ignored_arguments.sort()).toEqual(['line_total', 'price', 'total', 'unit_price']);
