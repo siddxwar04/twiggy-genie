@@ -247,6 +247,30 @@ describe('one chat turn', () => {
     expect(answer.of('cart').at(-1)?.cart).toMatchObject({ total: 300 });
   });
 
+  it('"make it two" keeps the other dishes, also when the model sends replace_cart with it', async () => {
+    const user = await person();
+    await user.tool('add_to_cart', { dish_id: 'D9001' });
+    await user.tool('add_to_cart', { dish_id: 'D9002' });
+    model.play([
+      {
+        toolCalls: [
+          toolCall('add_to_cart', { dish_id: 'D9002', quantity: 2, mode: 'set', replace_cart: true }),
+        ],
+      },
+      { text: 'Two now.' },
+    ]);
+    const answer = await user.say('make it two');
+
+    const cart = answer.of('cart').at(-1)?.cart as Json;
+    expect(cart.items.map((item: Json) => `${item.dish_id}×${item.quantity}`).sort()).toEqual([
+      'D9001×1',
+      'D9002×2',
+    ]);
+    expect(cart.total).toBe(390);
+    // The model is told that the flag did nothing, in the tool result it reads next.
+    expect(JSON.stringify(model.requests[1]?.messages.at(-1))).toContain('REPLACE_CART_NOT_APPLIED');
+  });
+
   it('a preview followed by another cart change is not offered for confirmation', async () => {
     const user = await person();
     model.play([
@@ -346,7 +370,7 @@ describe('a limit stated in chat is enforced by code (invariant 11)', () => {
     model.play([{ text: 'Noted.' }]);
     await user.say('budget 100');
 
-    const cleared = await fetch(`${app.baseUrl}/api/cart/constraints`, {
+    const cleared = await fetch(`${app.baseUrl}/api/cart/constraints/limit`, {
       method: 'DELETE',
       headers: { authorization: `Bearer ${user.token}` },
     });

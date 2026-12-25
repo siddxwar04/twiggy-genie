@@ -1,15 +1,16 @@
 import express, { type Response, Router } from 'express';
 import { z } from 'zod';
 
-import { addToCart, clearConstraints, viewCart } from '../cart/cart-service.ts';
+import { addToCart, removeOrderConstraint, viewCart } from '../cart/cart-service.ts';
 import type { Db } from '../db/client.ts';
 import { MAX_LINE_QUANTITY } from '../db/schema.ts';
 import { successBody } from '../envelope.ts';
 import { listOrders, previewOrder, trackOrder } from '../orders/order-service.ts';
 import type { OrderSettings } from '../policy/lifecycle.ts';
 import { NO_CONSTRAINT_REQUEST } from '../policy/requested-constraints.ts';
+import { ALLERGENS } from '../policy/vocabulary.ts';
 import { getMenu } from '../search/menu-service.ts';
-import { currentUser, parse, requireUser } from './account-routes.ts';
+import { currentUser, parse, requireUser, webAccountOnly } from './account-routes.ts';
 
 // REST routes the web app uses to show and adjust the cart and to show orders. They are
 // thin: each one calls the same service function as the MCP tool of the same purpose, so
@@ -20,8 +21,8 @@ const cartItemSchema = z.object({
   dish_id: z.string().max(20),
   // 0 removes the dish. The service enforces the upper limit and every other rule.
   quantity: z.number().int().min(0).max(MAX_LINE_QUANTITY),
-  // true empties the cart first: the person pressed "Start a new order" on a dish of another
-  // restaurant. The service still checks the dish before anything is emptied.
+  // true starts the order again: the person pressed "Start a new order" on a dish of another
+  // restaurant. The service checks the dish first, and keeps the cart for a dish of the same restaurant.
   replace_cart: z.boolean().optional(),
 });
 
@@ -49,9 +50,20 @@ export function commerceRoutes(db: Db, settings: OrderSettings): Router {
     send(res, await addToCart(db, currentUser(res), change, NO_CONSTRAINT_REQUEST));
   });
 
-  // The only way to loosen a cart's constraints. It is a route for a person; no tool does this.
-  router.delete('/cart/constraints', signedIn, async (_req, res) => {
-    send(res, await clearConstraints(db, currentUser(res)));
+  // The only way to loosen a cart: a person takes back one thing they said for this order.
+  // Each request names exactly one of them, so removing a price limit can never also remove
+  // "no dairy"; no tool does this, and an evaluation token is refused.
+  router.delete('/cart/constraints/limit', signedIn, webAccountOnly, async (_req, res) => {
+    send(res, await removeOrderConstraint(db, currentUser(res), { kind: 'limit' }));
+  });
+
+  router.delete('/cart/constraints/diet', signedIn, webAccountOnly, async (_req, res) => {
+    send(res, await removeOrderConstraint(db, currentUser(res), { kind: 'diet' }));
+  });
+
+  router.delete('/cart/constraints/allergens/:allergen', signedIn, webAccountOnly, async (req, res) => {
+    const allergen = parse(z.enum(ALLERGENS), req.params.allergen);
+    send(res, await removeOrderConstraint(db, currentUser(res), { kind: 'allergen', allergen }));
   });
 
   // The "View menu" button: every dish of one restaurant, each marked orderable or not.

@@ -1,4 +1,4 @@
-import express, { type RequestHandler, type Response, Router } from 'express';
+import express, { type Response, Router } from 'express';
 import { z } from 'zod';
 
 import { type McpSession, openMcpSession } from '../agent/mcp-session.ts';
@@ -13,7 +13,7 @@ import type { Logger } from '../logger.ts';
 import type { McpEntry } from '../mcp/entry.ts';
 import { recordApproval } from '../orders/order-service.ts';
 import type { OrderSettings } from '../policy/lifecycle.ts';
-import { currentUser, parse, requireUser } from './account-routes.ts';
+import { currentUser, parse, requireUser, webAccountOnly } from './account-routes.ts';
 import { createMessageLimiter, createUserTokenBudget, recordUsage, tokensUsedToday } from './chat-limits.ts';
 
 // The chat app's three routes.
@@ -74,16 +74,6 @@ function errorOf(body: Record<string, unknown>) {
   const text = (value: unknown) => (typeof value === 'string' ? value : null);
   return { code: text(error.code), message: text(error.message), nextStep: text(error.next_step) };
 }
-
-/** The chat and the microphone spend model usage, so they are for signed-in web accounts, not evaluation tokens. */
-export const webAccountOnly: RequestHandler = (_req, res, next) => {
-  if (currentUser(res).tokenKind !== 'web') {
-    throw new AppError('UNAUTHENTICATED', 'The chat is for signed-in web accounts.', {
-      nextStep: 'Register or log in in the web app. Evaluation tokens use the MCP tools at /mcp directly.',
-    });
-  }
-  next();
-};
 
 export function chatRoutes(deps: ChatDeps): Router {
   const { db, settings, mcp, logger } = deps;

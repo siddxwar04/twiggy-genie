@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
 
 import { ApiError, api } from '../lib/api.ts';
-import { plural, rupees, STATUS_LABEL } from '../lib/format.ts';
+import { type OrderRule, orderRuleName, orderRulePath, plural, rupees, STATUS_LABEL } from '../lib/format.ts';
 import type { Cart, Order, Review } from '../lib/types.ts';
 import { INITIAL_ORDER_STATE, isActive, orderReducer, quantityOf } from './order-state.ts';
 
@@ -272,15 +272,24 @@ export function useOrder(announce: (text: string) => void, alert: (text: string)
     }
   }, [announce, trackOrder]);
 
-  /** Removes a spending limit that was set for this order in chat. Only a person can do this. */
-  const removeLimit = useCallback(async () => {
-    try {
-      dispatch({ type: 'cart', cart: await api<Cart>('DELETE', '/cart/constraints') });
-      announce('Limit removed.');
-    } catch (error) {
-      dispatch({ type: 'action-failed', message: reasonOf(error) });
-    }
-  }, [announce]);
+  /**
+   * Takes back one thing that was said for this order in chat: the spending limit, the stricter
+   * diet, or one allergen. Only a person can do this, one named rule at a time.
+   */
+  const removeOrderRule = useCallback(
+    async (rule: OrderRule) => {
+      try {
+        dispatch({
+          type: 'cart',
+          cart: await api<Cart>('DELETE', `/cart/constraints/${orderRulePath(rule)}`),
+        });
+        announce(`${orderRuleName(rule)} removed for this order.`);
+      } catch (error) {
+        dispatch({ type: 'action-failed', message: reasonOf(error) });
+      }
+    },
+    [announce],
+  );
 
   const startNewOrder = useCallback(() => dispatch({ type: 'order-cleared' }), []);
 
@@ -312,7 +321,7 @@ export function useOrder(announce: (text: string) => void, alert: (text: string)
     placeOrder,
     keepEditing,
     cancelOrder,
-    removeLimit,
+    removeOrderRule,
     startNewOrder,
     trackOrder,
     fromChat,

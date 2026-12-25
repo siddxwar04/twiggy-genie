@@ -83,6 +83,23 @@ export function requireUser(db: Db): RequestHandler {
   };
 }
 
+/**
+ * For routes that only a person signed in to the web app may use: the chat and the microphone
+ * (they spend model usage), placing and cancelling by button (they record a human click), and
+ * everything that can loosen a rule (editing the profile, taking back a constraint stated for
+ * an order). An evaluation token is a script's credential: it keeps the profile it was created
+ * with and works through the MCP tools, where arguments can only tighten.
+ */
+export const webAccountOnly: RequestHandler = (_req, res, next) => {
+  if (currentUser(res).tokenKind !== 'web') {
+    throw new AppError('UNAUTHENTICATED', 'This route is for accounts signed in to the web app.', {
+      nextStep:
+        'Register or log in in the web app. An evaluation token uses the MCP tools at /mcp and keeps the profile it was created with; POST /api/eval/token gives a new token with another profile.',
+    });
+  }
+  next();
+};
+
 export function accountRoutes(db: Db): Router {
   const router = Router();
   const json = express.json({ limit: '4kb' });
@@ -107,7 +124,7 @@ export function accountRoutes(db: Db): Router {
     res.json({ ok: true, profile: await getProfile(db, currentUser(res)) });
   });
 
-  router.patch('/profile', signedIn, json, async (req, res) => {
+  router.patch('/profile', signedIn, webAccountOnly, json, async (req, res) => {
     const changes = parse(profileChangesSchema, req.body);
     if (Object.keys(changes).length === 0) {
       // Also what a body sent without "Content-Type: application/json" looks like.

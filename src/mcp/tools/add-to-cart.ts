@@ -35,7 +35,7 @@ export const addToCartTool = defineTool({
       .preprocess(asBoolean, z.boolean())
       .optional()
       .describe(
-        'true empties the cart first. Needed to switch to another restaurant. Stored constraints are kept.',
+        "true starts the order again at this dish's restaurant, dropping the dishes of the other restaurant in the cart. Send it only after CART_RESTAURANT_MISMATCH and only when the user agreed. It never applies to a dish of the restaurant already in the cart, or to a removal: the other dishes are kept. Stored constraints are kept.",
       ),
     ...constraintShape,
   }),

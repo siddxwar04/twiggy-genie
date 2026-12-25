@@ -39,11 +39,44 @@ async function client(profile: Json = NONVEG) {
   return { token, rest, tool };
 }
 
+let people = 0;
+
+/** The same helpers for a person signed in to the web app, the only kind of caller that may loosen an order. */
+async function person(profile: Json = NONVEG) {
+  people += 1;
+  const registered = await fetch(`${app.baseUrl}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      email: `routes${people}@example.test`,
+      password: 'correct horse battery',
+      ...profile,
+    }),
+  });
+  const token = ((await registered.json()) as Json).token as string;
+  const rest = async (method: string, path: string, body?: Json) => {
+    const response = await fetch(`${app.baseUrl}/api${path}`, {
+      method,
+      headers: {
+        authorization: `Bearer ${token}`,
+        ...(body ? { 'content-type': 'application/json' } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: response.status, body: (await response.json()) as Json };
+  };
+  const tool = async (name: string, args: Json = {}): Promise<Json> =>
+    (await callToolRaw(app.baseUrl, token, name, args)).structuredContent as Json;
+  return { token, rest, tool };
+}
+
 describe('the REST routes need a token', () => {
   it.each([
     ['GET', '/cart'],
     ['POST', '/cart/items'],
-    ['DELETE', '/cart/constraints'],
+    ['DELETE', '/cart/constraints/limit'],
+    ['DELETE', '/cart/constraints/diet'],
+    ['DELETE', '/cart/constraints/allergens/peanut'],
     ['GET', '/orders'],
     ['GET', '/orders/ord_000000000000000000000000'],
   ])('invariant 1: %s /api%s answers 401 without one', async (method, path) => {
@@ -148,39 +181,107 @@ describe('GET /api/cart and POST /api/cart/items', () => {
   });
 });
 
-describe('DELETE /api/cart/constraints', () => {
-  it('removes the extra constraints, keeps the lines, and makes an earlier confirmation stale', async () => {
-    const user = await client();
-    const cart = await user.tool('add_to_cart', {
-      dish_id: 'D9001',
-      diet: 'veg',
-      exclude_allergens: ['peanut'],
-      max_total: 500,
-    });
+describe('DELETE /api/cart/constraints/…: a person takes back one thing said for this order', () => {
+  const SAID = { diet: 'veg', exclude_allergens: ['peanut', 'dairy'], max_total: 500 };
+
+  it('removing the limit removes only the limit, and makes an earlier confirmation stale', async () => {
+    const user = await person();
+    const cart = await user.tool('add_to_cart', { dish_id: 'D9001', ...SAID });
     const preview = await user.tool('preview_order');
 
-    const { status, body } = await user.rest('DELETE', '/cart/constraints');
+    const { status, body } = await user.rest('DELETE', '/cart/constraints/limit');
     expect(status).toBe(200);
     expect(body).toMatchObject({
       total: 90,
-      constraints: { diet: null, exclude_allergens: [], max_total: null },
+      constraints: { diet: 'veg', exclude_allergens: ['dairy', 'peanut'], max_total: null },
       cart_version: cart.cart_version + 1,
     });
+    // "No dairy" and "no peanut" were not the limit: they still hold.
+    expect((await user.tool('add_to_cart', { dish_id: 'D9002' })).error.code).toBe('ALLERGEN_VIOLATION');
+    expect((await user.tool('add_to_cart', { dish_id: 'D9003' })).error.code).toBe('ALLERGEN_VIOLATION');
+    expect((await user.tool('add_to_cart', { dish_id: 'D9004' })).error.code).toBe('DIET_VIOLATION');
     const placed = await user.tool('place_order', { confirmation_id: preview.confirmation_id });
     expect(placed.error.code).toBe('CONFIRMATION_STALE');
   });
 
+  it('removing one allergen keeps the other allergen, the diet and the limit', async () => {
+    const user = await person();
+    await user.tool('add_to_cart', { dish_id: 'D9001', ...SAID });
+    const { body } = await user.rest('DELETE', '/cart/constraints/allergens/dairy');
+    expect(body.constraints).toEqual({ diet: 'veg', exclude_allergens: ['peanut'], max_total: 500 });
+    expect((await user.tool('add_to_cart', { dish_id: 'D9003' })).error.code).toBe('ALLERGEN_VIOLATION');
+    expect((await user.tool('add_to_cart', { dish_id: 'D9002' })).items).toHaveLength(2);
+  });
+
+  it('removing the diet said for the order keeps the allergens and the limit', async () => {
+    const user = await person();
+    await user.tool('add_to_cart', { dish_id: 'D9001', ...SAID });
+    const { body } = await user.rest('DELETE', '/cart/constraints/diet');
+    expect(body.constraints).toEqual({ diet: null, exclude_allergens: ['dairy', 'peanut'], max_total: 500 });
+  });
+
+  it('there is no request that removes everything at once', async () => {
+    const user = await person();
+    await user.tool('add_to_cart', { dish_id: 'D9001', ...SAID });
+    expect((await user.rest('DELETE', '/cart/constraints')).status).toBe(404);
+    expect((await user.rest('DELETE', '/cart/constraints/allergens')).status).toBe(404);
+    expect((await user.rest('DELETE', '/cart/constraints/allergens/everything')).status).toBe(400);
+    expect((await user.rest('GET', '/cart')).body.constraints).toEqual({
+      diet: 'veg',
+      exclude_allergens: ['dairy', 'peanut'],
+      max_total: 500,
+    });
+  });
+
   it('changes nothing when there is nothing to remove', async () => {
-    const user = await client();
+    const user = await person();
     const cart = await user.tool('add_to_cart', { dish_id: 'D9001' });
-    expect((await user.rest('DELETE', '/cart/constraints')).body.cart_version).toBe(cart.cart_version);
+    for (const path of ['limit', 'diet', 'allergens/peanut']) {
+      const { body } = await user.rest('DELETE', `/cart/constraints/${path}`);
+      expect(body.cart_version).toBe(cart.cart_version);
+    }
   });
 
   it('invariant 3: never loosens the profile itself', async () => {
-    const user = await client({ ...NONVEG, diet: 'veg', allergens: ['peanut'] });
-    await user.rest('DELETE', '/cart/constraints');
+    const user = await person({ ...NONVEG, diet: 'veg', allergens: ['peanut'] });
+    await user.rest('DELETE', '/cart/constraints/diet');
+    await user.rest('DELETE', '/cart/constraints/allergens/peanut');
     expect((await user.tool('add_to_cart', { dish_id: 'D9003' })).error.code).toBe('ALLERGEN_VIOLATION');
     expect((await user.tool('add_to_cart', { dish_id: 'D9004' })).error.code).toBe('DIET_VIOLATION');
+  });
+
+  it.each(['limit', 'diet', 'allergens/peanut'])(
+    'invariant 4: an evaluation token cannot take %s back, so a script cannot undo what it stated',
+    async (path) => {
+      const script = await client();
+      const refusedDish = await script.tool('add_to_cart', { dish_id: 'D9003', ...SAID, max_total: 50 });
+      expect(refusedDish.error.code).toBe('ALLERGEN_VIOLATION');
+
+      const { status, body } = await script.rest('DELETE', `/cart/constraints/${path}`);
+      expect(status).toBe(401);
+      expect(body.error.code).toBe('UNAUTHENTICATED');
+      expect((await script.tool('view_cart')).constraints).toEqual({
+        diet: 'veg',
+        exclude_allergens: ['dairy', 'peanut'],
+        max_total: 50,
+      });
+      // The exact sequence of the audit: state the allergen, try to drop it, add the dish.
+      expect((await script.tool('add_to_cart', { dish_id: 'D9003' })).error.code).toBe('ALLERGEN_VIOLATION');
+    },
+  );
+
+  it('two removals at the same moment both hold, and neither is lost', async () => {
+    const user = await person();
+    await user.tool('add_to_cart', { dish_id: 'D9001', ...SAID });
+    await Promise.all([
+      user.rest('DELETE', '/cart/constraints/limit'),
+      user.rest('DELETE', '/cart/constraints/allergens/dairy'),
+    ]);
+    expect((await user.rest('GET', '/cart')).body.constraints).toEqual({
+      diet: 'veg',
+      exclude_allergens: ['peanut'],
+      max_total: null,
+    });
   });
 });
 

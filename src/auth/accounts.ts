@@ -139,14 +139,7 @@ export async function updateProfile(
   changes: ProfileChanges,
 ): Promise<{ profile: Profile; removedFromCart: RemovedItem[] }> {
   return db.transaction(async (tx) => {
-    await tx
-      .update(users)
-      .set({
-        ...changes,
-        ...(changes.allergens ? { unknownAllergens: [] } : {}),
-        ...(changes.diet && changes.allergens ? { profileNotes: null } : {}),
-      })
-      .where(eq(users.id, user.id));
+    await tx.update(users).set(changes).where(eq(users.id, user.id));
     const profile = await getProfile(tx, user);
     const removedFromCart = await cartAfterProfileChange(tx, user.id, profile);
     return { profile, removedFromCart };

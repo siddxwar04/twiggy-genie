@@ -7,6 +7,7 @@ export const WARNING_CODES = [
   'ALLERGEN_NOT_TRACKED',
   'PROFILE_ADJUSTED',
   'NO_MATCHES',
+  'REPLACE_CART_NOT_APPLIED',
 ] as const;
 export type WarningCode = (typeof WARNING_CODES)[number];
 

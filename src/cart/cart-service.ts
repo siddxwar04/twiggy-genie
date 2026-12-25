@@ -276,22 +276,36 @@ export async function storeRequestedConstraints(
   return { constraints, changed: tightened.changed, removed, untracked };
 }
 
+/** One thing that was said for this order and can be taken back, by name. */
+export type OrderConstraint = { kind: 'limit' } | { kind: 'diet' } | { kind: 'allergen'; allergen: Allergen };
+
 /**
- * Removes the cart's extra constraints. This is the one way to loosen a cart, and it is
- * reached only from a route a person uses in the web app; no tool calls it. The version
- * rises, so a confirmation issued under the stricter rules is stale.
+ * Takes back exactly one constraint that was stated for this order: the spending limit, the
+ * stricter diet, or one allergen. This is the one way to loosen a cart. It is reached only
+ * from a route a signed-in person uses in the web app, one named button per constraint; no
+ * tool calls it, and nothing removes two of them at once: taking a price limit away must not
+ * also take "no dairy" away. The profile's own diet and allergens are not touched here. The
+ * version rises, so a confirmation issued under the stricter rules is stale.
  */
-export async function clearConstraints(db: Db, user: AuthUser): Promise<CartView> {
+export async function removeOrderConstraint(
+  db: Db,
+  user: AuthUser,
+  which: OrderConstraint,
+): Promise<CartView> {
   await db.transaction(async (tx) => {
     const cart = await lockCart(tx, user.id);
     const extras = extrasOf(cart);
-    const nothingSet =
-      extras.stricterDiet === null && extras.extraAllergens.length === 0 && extras.statedMaxTotal === null;
-    if (nothingSet) return;
-    await tx
-      .update(carts)
-      .set({ stricterDiet: null, extraAllergens: [], statedMaxTotal: null })
-      .where(eq(carts.id, cart.id));
+    if (which.kind === 'limit') {
+      if (extras.statedMaxTotal === null) return;
+      await tx.update(carts).set({ statedMaxTotal: null }).where(eq(carts.id, cart.id));
+    } else if (which.kind === 'diet') {
+      if (extras.stricterDiet === null) return;
+      await tx.update(carts).set({ stricterDiet: null }).where(eq(carts.id, cart.id));
+    } else {
+      if (!extras.extraAllergens.includes(which.allergen)) return;
+      const left = extras.extraAllergens.filter((allergen) => allergen !== which.allergen);
+      await tx.update(carts).set({ extraAllergens: left }).where(eq(carts.id, cart.id));
+    }
     await finishChange(tx, cart, cart.restaurantId);
   });
   return viewCart(db, user);
@@ -390,6 +404,8 @@ export function refusal(dish: DishRecord, reason: OrderBlockReason): AppError {
 interface LineChange {
   changed: boolean;
   restaurantId: string | null;
+  /** How many other lines stayed although the call asked to replace the cart. 0 when it did not apply. */
+  keptDespiteReplace: number;
 }
 
 /** Applies one add, set or remove to the locked cart. Returns a refusal, or what changed. */
@@ -415,19 +431,26 @@ async function changeLine(
     });
   }
 
-  // With replace_cart the cart is treated as empty: its old lines go when the new one is written.
-  const current = input.replaceCart ? [] : await linesOf(tx, cart.id);
+  // replace_cart does one thing: it starts the order again at another restaurant. For a dish of
+  // the restaurant already in the cart there is nothing to replace, and taking a dish out starts
+  // nothing, so in both cases every other line stays. A flag sent by mistake (a model that adds
+  // it to "make it two") must never cost the customer the rest of their order.
+  const lines = await linesOf(tx, cart.id);
+  const takingOut = input.mode === 'set' && input.quantity === 0;
+  const startsAgain =
+    input.replaceCart && !takingOut && lines.some((line) => line.dish.restaurantId !== dish.restaurantId);
+  const current = startsAgain ? [] : lines;
+  const keptDespiteReplace =
+    input.replaceCart && !startsAgain ? lines.filter((line) => line.dish.id !== dish.id).length : 0;
   const existing = current.find((line) => line.dish.id === dish.id)?.quantity ?? 0;
   const target = input.mode === 'set' ? input.quantity : existing + input.quantity;
-  const emptyCart = () => tx.delete(cartItems).where(eq(cartItems.cartId, cart.id));
 
   // Taking a dish out is always allowed, whatever the state of its restaurant.
   if (target === 0) {
-    if (input.replaceCart) await emptyCart();
-    else if (existing > 0) {
+    if (existing > 0) {
       await tx.delete(cartItems).where(and(eq(cartItems.cartId, cart.id), eq(cartItems.dishId, dish.id)));
     }
-    return { changed: existing > 0 || input.replaceCart, restaurantId: cart.restaurantId };
+    return { changed: existing > 0, restaurantId: cart.restaurantId, keptDespiteReplace };
   }
 
   const restaurant = await loadRestaurant(tx, dish.restaurantId);
@@ -477,14 +500,14 @@ async function changeLine(
       },
     );
   }
-  if (target === existing) return { changed: false, restaurantId: cart.restaurantId };
+  if (target === existing) return { changed: false, restaurantId: cart.restaurantId, keptDespiteReplace };
 
-  if (input.replaceCart) await emptyCart();
+  if (startsAgain) await tx.delete(cartItems).where(eq(cartItems.cartId, cart.id));
   await tx
     .insert(cartItems)
     .values({ cartId: cart.id, dishId: dish.id, quantity: target })
     .onConflictDoUpdate({ target: [cartItems.cartId, cartItems.dishId], set: { quantity: target } });
-  return { changed: true, restaurantId: dish.restaurantId };
+  return { changed: true, restaurantId: dish.restaurantId, keptDespiteReplace };
 }
 
 /** The same refusal, carrying the lines that the tightened constraints removed. */
@@ -522,12 +545,22 @@ export async function addToCart(
 
     const failure = result instanceof AppError ? result : null;
     const change: LineChange =
-      result instanceof AppError ? { changed: false, restaurantId: cart.restaurantId } : result;
+      result instanceof AppError
+        ? { changed: false, restaurantId: cart.restaurantId, keptDespiteReplace: 0 }
+        : result;
     if (stored.changed || change.changed) await finishChange(tx, cart, change.restaurantId);
-    return { failure, removed: stored.removed };
+    return { failure, removed: stored.removed, keptDespiteReplace: change.keptDespiteReplace };
   });
 
   if (outcome.failure) throw withRemovedItems(outcome.failure, outcome.removed);
   const view = await viewCart(db, user);
+  if (outcome.keptDespiteReplace > 0) {
+    view.warnings.push({
+      code: 'REPLACE_CART_NOT_APPLIED',
+      message:
+        'replace_cart was not applied: it only starts the order again at another restaurant. The other dishes in the cart were kept.',
+      details: { items_kept: outcome.keptDespiteReplace },
+    });
+  }
   return outcome.removed.length > 0 ? { ...view, removed_items: outcome.removed } : view;
 }

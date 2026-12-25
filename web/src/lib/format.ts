@@ -34,6 +34,20 @@ export function allergenName(allergen: string): string {
 
 const list = (allergens: string[]) => allergens.map(allergenName).join(', ');
 
+/** One thing said for this order in chat that the person can take back, by name. */
+export type OrderRule = { kind: 'limit' } | { kind: 'diet' } | { kind: 'allergen'; allergen: string };
+
+/** Where the server takes that one rule back. Each rule has its own address: none removes two. */
+export function orderRulePath(rule: OrderRule): string {
+  return rule.kind === 'allergen' ? `allergens/${encodeURIComponent(rule.allergen)}` : rule.kind;
+}
+
+export function orderRuleName(rule: OrderRule): string {
+  if (rule.kind === 'limit') return 'Spending limit';
+  if (rule.kind === 'diet') return 'Diet said for this order';
+  return `Avoiding ${allergenName(rule.allergen)}`;
+}
+
 /**
  * The allergen line of a dish. `avoided` is what the person avoids. The line states what the
  * restaurant lists and nothing more.

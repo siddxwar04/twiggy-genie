@@ -16,6 +16,8 @@ import {
   clockTime,
   DIET_RULE,
   orderBarLine,
+  orderRuleName,
+  orderRulePath,
   rupees,
   stepText,
 } from '../web/src/lib/format.ts';
@@ -304,6 +306,20 @@ describe('what the order ticket shows', () => {
     expect(isActive({ ...placed, status: 'OUT_FOR_DELIVERY' })).toBe(true);
     expect(isActive({ ...placed, status: 'DELIVERED' })).toBe(false);
     expect(isActive({ ...placed, status: 'CANCELLED' })).toBe(false);
+  });
+});
+
+describe('taking back one rule said for this order', () => {
+  it('every rule has its own address, so no request removes two', () => {
+    expect(orderRulePath({ kind: 'limit' })).toBe('limit');
+    expect(orderRulePath({ kind: 'diet' })).toBe('diet');
+    expect(orderRulePath({ kind: 'allergen', allergen: 'tree_nut' })).toBe('allergens/tree_nut');
+    expect(orderRulePath({ kind: 'allergen', allergen: '../limit' })).toBe('allergens/..%2Flimit');
+  });
+
+  it('names what was removed', () => {
+    expect(orderRuleName({ kind: 'limit' })).toBe('Spending limit');
+    expect(orderRuleName({ kind: 'allergen', allergen: 'tree_nut' })).toBe('Avoiding tree nut');
   });
 });
 

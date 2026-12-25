@@ -230,6 +230,79 @@ describe('one restaurant per cart', () => {
     },
   );
 
+  it.each([
+    [
+      'sets a quantity',
+      { dish_id: 'D9001', quantity: 2, mode: 'set', replace_cart: true },
+      ['D9001×2', 'D9002×1'],
+    ],
+    ['adds one more', { dish_id: 'D9001', replace_cart: true }, ['D9001×2', 'D9002×1']],
+    [
+      'adds a new dish of the same restaurant',
+      { dish_id: 'D9005', replace_cart: true },
+      ['D9001×1', 'D9002×1', 'D9005×1'],
+    ],
+    ['removes a dish', { dish_id: 'D9001', mode: 'remove', replace_cart: true }, ['D9002×1']],
+    ['sets a dish to 0', { dish_id: 'D9002', quantity: 0, mode: 'set', replace_cart: true }, ['D9001×1']],
+    [
+      'removes a dish that is not in the cart',
+      { dish_id: 'D9005', mode: 'remove', replace_cart: true },
+      ['D9001×1', 'D9002×1'],
+    ],
+  ])(
+    'replace_cart never drops the other dishes when a call %s at the same restaurant',
+    async (_what, call, expected) => {
+      const user = await shopper();
+      await user.add({ dish_id: 'D9001' });
+      await user.add({ dish_id: 'D9002' });
+      const cart = await user.add(call);
+      expect(cart.isError).toBe(false);
+      expect(lines(cart).sort()).toEqual(expected);
+      expect(lines(await user.view()).sort()).toEqual(expected);
+    },
+  );
+
+  it('says so when replace_cart was not applied, and says nothing when it was', async () => {
+    const user = await shopper();
+    await user.add({ dish_id: 'D9001' });
+    await user.add({ dish_id: 'D9002' });
+    const kept = await user.add({ dish_id: 'D9001', quantity: 2, mode: 'set', replace_cart: true });
+    expect(kept.warnings).toContainEqual(
+      expect.objectContaining({ code: 'REPLACE_CART_NOT_APPLIED', details: { items_kept: 1 } }),
+    );
+    const switched = await user.add({ dish_id: 'D9007', replace_cart: true });
+    expect(lines(switched)).toEqual(['D9007×1']);
+    expect(switched.warnings.map((warning: Json) => warning.code)).not.toContain('REPLACE_CART_NOT_APPLIED');
+  });
+
+  it('removing a dish of another restaurant with replace_cart leaves the cart alone', async () => {
+    const user = await shopper();
+    await user.add({ dish_id: 'D9001', quantity: 3 });
+    const cart = await user.add({ dish_id: 'D9007', mode: 'remove', replace_cart: true });
+    expect(lines(cart)).toEqual(['D9001×3']);
+    expect(cart.restaurant.id).toBe('R901');
+  });
+
+  it('a quantity change with replace_cart still makes an earlier confirmation stale, and only that', async () => {
+    const user = await shopper();
+    await user.add({ dish_id: 'D9001' });
+    const before = await user.add({ dish_id: 'D9002' });
+    const preview = await callToolRaw(app.baseUrl, user.token, 'preview_order');
+    const id = (preview.structuredContent as Json).confirmation_id;
+
+    const after = await user.add({ dish_id: 'D9001', quantity: 2, mode: 'set', replace_cart: true });
+    expect(after.cart_version).toBe(before.cart_version + 1);
+    const placed = await callToolRaw(app.baseUrl, user.token, 'place_order', { confirmation_id: id });
+    expect((placed.structuredContent as Json).error.code).toBe('CONFIRMATION_STALE');
+  });
+
+  it('ten quantity changes at once, each with replace_cart, lose no line', async () => {
+    const user = await shopper();
+    await user.add({ dish_id: 'D9002' });
+    await Promise.all(Array.from({ length: 10 }, () => user.add({ dish_id: 'D9001', replace_cart: true })));
+    expect(lines(await user.view()).sort()).toEqual(['D9001×10', 'D9002×1']);
+  });
+
   it('accepts another restaurant once the cart has been emptied', async () => {
     const user = await shopper();
     await user.add({ dish_id: 'D9001' });

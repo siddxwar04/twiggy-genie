@@ -204,12 +204,38 @@ function Rules({ cart, profile, order }: { cart: Cart; profile: Profile; order: 
       <ul className="flex flex-col gap-1.5 text-meta">
         <li className="flex items-start gap-2">
           <Lock size={16} className="mt-px shrink-0 text-ink-3" aria-hidden="true" />
-          {DIET_RULE[diet]}
+          {constraints.diet === null ? (
+            DIET_RULE[diet]
+          ) : (
+            <span>
+              {DIET_RULE[diet]}, said for this order.{' '}
+              <button
+                type="button"
+                className="font-medium text-genie underline"
+                onClick={() => void order.removeOrderRule({ kind: 'diet' })}
+              >
+                Go back to my profile's diet
+              </button>
+            </span>
+          )}
         </li>
         {avoided.map((allergen) => (
           <li key={allergen} className="flex items-start gap-2">
             <Lock size={16} className="mt-px shrink-0 text-ink-3" aria-hidden="true" />
-            No dish that lists {allergenName(allergen)}
+            {profile.allergens.includes(allergen) ? (
+              <>No dish that lists {allergenName(allergen)}</>
+            ) : (
+              <span>
+                No dish that lists {allergenName(allergen)}, said for this order.{' '}
+                <button
+                  type="button"
+                  className="font-medium text-genie underline"
+                  onClick={() => void order.removeOrderRule({ kind: 'allergen', allergen })}
+                >
+                  Stop avoiding {allergenName(allergen)} for this order
+                </button>
+              </span>
+            )}
           </li>
         ))}
         {constraints.max_total !== null && (
@@ -225,7 +251,7 @@ function Rules({ cart, profile, order }: { cart: Cart; profile: Profile; order: 
               <button
                 type="button"
                 className="font-medium text-genie underline"
-                onClick={() => void order.removeLimit()}
+                onClick={() => void order.removeOrderRule({ kind: 'limit' })}
               >
                 Remove limit
               </button>

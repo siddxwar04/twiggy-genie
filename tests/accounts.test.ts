@@ -387,21 +387,16 @@ describe('/api/profile', () => {
     expect(after.structuredContent.profile.diet).toBe('jain');
   });
 
-  it('keeps the note about an assumed profile until both diet and allergens are stated', async () => {
-    const token = await app.mintToken({ diet: 'vegan', allergens: [] });
-    const codes = async () =>
-      (await callToolRaw(app.baseUrl, token, 'view_cart')).structuredContent.warnings.map(
-        (w: Json) => w.code,
-      );
-    expect(await codes()).toEqual(['PROFILE_ADJUSTED']);
+  it('invariant 4: an evaluation token cannot edit its profile; it keeps the one it was created with', async () => {
+    const token = await app.mintToken({ diet: 'veg', allergens: ['peanut'], city: 'Bengaluru' });
+    const loosened = await api('PATCH', '/profile', { token, body: { diet: 'nonveg', allergens: [] } });
+    expect(loosened.status).toBe(401);
+    expect(loosened.body.error.next_step).toContain('/api/eval/token');
+    // Not even a change that looks harmless: the route is closed to scripts as a whole.
+    expect((await api('PATCH', '/profile', { token, body: { address: '12 Test Street' } })).status).toBe(401);
 
-    await api('PATCH', '/profile', { token, body: { address: '12 Test Street' } });
-    expect(await codes()).toEqual(['PROFILE_ADJUSTED']);
-    await api('PATCH', '/profile', { token, body: { diet: 'veg' } });
-    expect(await codes()).toEqual(['PROFILE_ADJUSTED']);
-
-    await api('PATCH', '/profile', { token, body: { diet: 'veg', allergens: ['dairy', 'egg'] } });
-    expect(await codes()).toEqual([]);
+    const cart = await callToolRaw(app.baseUrl, token, 'view_cart');
+    expect(cart.structuredContent.profile).toMatchObject({ diet: 'veg', allergens: ['peanut'] });
   });
 
   it('refuses control characters in an address', async () => {
@@ -409,16 +404,6 @@ describe('/api/profile', () => {
     const { status, body } = await api('PATCH', '/profile', { token, body: { address: 'x\u0000y' } });
     expect(status).toBe(400);
     expect(body.error.details.problems[0].field).toBe('address');
-  });
-
-  it('replaces untracked allergens and assumptions once the user states the profile exactly', async () => {
-    const token = await app.mintToken({ diet: 'vegan', allergens: ['sesame'] });
-    expect((await callToolRaw(app.baseUrl, token, 'view_cart')).structuredContent.warnings).toHaveLength(2);
-
-    await api('PATCH', '/profile', { token, body: { diet: 'veg', allergens: ['dairy'] } });
-    const cart = await callToolRaw(app.baseUrl, token, 'view_cart');
-    expect(cart.structuredContent.warnings).toEqual([]);
-    expect(cart.structuredContent.profile).toMatchObject({ diet: 'veg', allergens: ['dairy'] });
   });
 
   it.each([
