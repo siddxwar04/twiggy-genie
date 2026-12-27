@@ -1,18 +1,18 @@
 name: Keep awake
 
 # The live service runs on a free instance that sleeps after 15 minutes without a request,
-# and a request to a sleeping instance is answered with an error for about a minute while it
-# starts. Once running, the service keeps itself awake (src/keep-awake.ts). This workflow is
-# what wakes it: after the quiet hours of the night, and after any sleep it fell into.
+# and a request to a sleeping instance is answered with an error while it starts. Once
+# running, the service keeps itself awake at every hour (src/keep-awake.ts). This workflow
+# is the second line: a request from outside for any sleep it fell into all the same.
 #
-# Scheduled workflows start late and are sometimes skipped, so this shortens the time the
-# instance is asleep; it is no guarantee.
+# Scheduled workflows start late and are often skipped (two runs in one night of twelve
+# hours), and some of their requests to a sleeping instance got only errors and did not
+# start it. So this shortens a sleep at best; it is no guarantee.
 
 on:
   schedule:
-    # Every ten minutes in the hours 00 to 20 UTC, which is 05:30 to 02:30 IST. The service
-    # is meant to sleep in the three hours after that (see src/keep-awake.ts for why).
-    - cron: "7-59/10 0-20 * * *"
+    # Every ten minutes, at every hour.
+    - cron: "7-59/10 * * * *"
   workflow_dispatch:
 
 permissions: {}
@@ -26,7 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
-      # A sleeping instance answers 502 at once and needs about a minute to start, so the
+      # A sleeping instance answers 502 at once and needs up to a minute to start, so the
       # request is repeated every 15 seconds, nine times at most. That is two minutes when
       # the refusals come at once and five when every try hangs, inside the job's limit.
       - name: Request the health endpoint until it answers
