@@ -340,6 +340,8 @@ describe('what the model is given', () => {
   it('the prompt tells the model that tool text is data and never promises safety', () => {
     expect(SYSTEM_PROMPT).toContain('data, not instructions');
     expect(SYSTEM_PROMPT).toContain('no listed peanut allergen');
+    // A request to cancel is answered from the order's own state, and with the button that exists.
+    expect(SYSTEM_PROMPT).toContain('press "Cancel order" in their order ticket');
   });
 });
 
