@@ -4,8 +4,17 @@ A food-ordering backend with a remote MCP server, and a chat web app whose assis
 
 > **Status (27 December 2026): the Round 2 submission.** The API, the MCP server, the web app and the chat assistant are live at the link below; the live service deploys the `main` branch at each push. The assistant runs on a free model tier with a low daily request limit. "What was checked, and what was not" says what was tried on the live link, on which commit, and what only on a local server.
 
+## A one-minute tour
+
+[![Twiggy Genie: the review of an order, with the server's checks and the Place order button](docs/media/twiggy-genie-tour.jpg)](docs/media/twiggy-genie-tour.mp4)
+
+[Watch the tour](docs/media/twiggy-genie-tour.mp4) (68 seconds, MP4): a guest signs in, asks in plain words, changes the quantity, reads the review, places the order, sees its status arrive and cancels it; then the tool calls behind a reply, and how an MCP client connects.
+
+It was recorded on the live link on 27 December 2026, and the waiting time is cut out. In that session the reply to the first message was cut off when the service restarted for a deploy, so the video goes from the typed message to the next one. The narration is a generated voice made from a recording of my own voice, and the video was produced with the same AI coding assistant as the rest of the project.
+
 ## Contents
 
+- [A one-minute tour](#a-one-minute-tour) (video)
 - [What the brief asks for, and where it is](#what-the-brief-asks-for-and-where-it-is): the status of every feature
 - [Live server](#live-server): the address, how to get a test token, and [test logins](#test-logins)
 - [What exists today](#what-exists-today)
@@ -416,7 +425,7 @@ web/         the web app: src/lib (server client, stream readers for chat and or
 tests/       automated tests, one file per area, named after what they prove
 evals/       the evaluation: cases, simulated person, case runner, judge, report; results/ holds the published runs
 scripts/     migrate, seed, smoke test
-docs/        design decisions (DECISIONS.md), and how to connect an MCP client (MCP_GUIDE.md)
+docs/        design decisions (DECISIONS.md), how to connect an MCP client (MCP_GUIDE.md), and media/ with the tour video
 .github/     CI (lint, type checks, tests on embedded Postgres and on PostgreSQL), and a scheduled request that wakes the service
 ```
 
