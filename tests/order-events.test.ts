@@ -373,10 +373,13 @@ describe('the web app’s follower on the real stream', () => {
 
   it('applies every status once up to DELIVERED and then opens no further connection', async () => {
     const { token, user, orderId } = await shopperWithOrder();
-    await stagesIn(orderId, { accepted: 400, preparing: 650, out: 900, delivered: 1150 });
+    // The stream sends the status it finds each time it wakes, so a stage that comes and goes while
+    // the machine is busy is never sent. The stages are half a second apart to leave room for a slow
+    // one: with 250 ms between them a CI run once skipped ACCEPTED.
+    await stagesIn(orderId, { accepted: 500, preparing: 1000, out: 1500, delivered: 2000 });
     const followed = followAsTheApp(token, orderId);
 
-    await vi.waitFor(() => expect(followed.applied.at(-1)).toBe('DELIVERED'), { timeout: 5000 });
+    await vi.waitFor(() => expect(followed.applied.at(-1)).toBe('DELIVERED'), { timeout: 8000 });
     expect(followed.applied).toEqual(ALL_STATUSES);
     await vi.waitFor(() => expect(openOrderStreamCount(user.id)).toBe(0));
     expect(followed.requests()).toBe(1);
