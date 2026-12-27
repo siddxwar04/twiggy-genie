@@ -284,6 +284,11 @@ describe('one chat turn', () => {
     const offered = model.requests[0]?.tools.find((tool) => tool.name === 'add_to_cart');
     expect(Object.keys((offered?.parameters.properties ?? {}) as Json)).toContain('dish_id');
     expect(JSON.stringify(offered)).not.toContain('replace_cart');
+    // The model must say whether a quantity is the new number or a number more ("make it two").
+    expect(offered?.parameters.required).toContain('mode');
+    const mode = ((offered?.parameters.properties ?? {}) as Json).mode;
+    expect(mode.description).toContain('"make it two" is "set"');
+    expect(mode.enum).toEqual(['add', 'set', 'remove']);
 
     // The order is as it was: both dishes of the first restaurant, nothing from the second.
     const cart = (await user.tool('view_cart')) as Json;

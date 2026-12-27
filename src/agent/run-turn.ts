@@ -31,10 +31,20 @@ const TOOLS_TAKING_A_LIMIT: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * What the model is told about `mode` of `add_to_cart`. For an outside client the argument
+ * is optional and adds by default. A model given that description answered "make it two"
+ * with a plain quantity of 2, which added two more to the one already in the order. So the
+ * model must choose every time, and is told which word of the customer means which mode.
+ */
+const MODE_FOR_MODEL =
+  'Required. "set": the order holds exactly `quantity` of this dish afterwards; use it whenever the customer says how many they want in the end ("make it two" is "set" with quantity 2, not two more). "add": `quantity` more on top of what the order holds; use it for a dish that is not in the order yet and for "one more". "remove" takes the dish out.';
+
+/**
  * The six tools as the model is shown them. `replace_cart` is taken out of `add_to_cart`:
  * it empties the customer's order to start one at another restaurant, and throwing dishes
  * away is the customer's decision, made with a button. A model that had the argument used
- * it on its own to make an order fit a new limit.
+ * it on its own to make an order fit a new limit. `mode` is shown as required, with its
+ * own description (see MODE_FOR_MODEL).
  */
 export function toolsForModel(offered: readonly ToolDefinition[]): ToolDefinition[] {
   return offered
@@ -43,7 +53,16 @@ export function toolsForModel(offered: readonly ToolDefinition[]): ToolDefinitio
       const properties = tool.parameters.properties;
       if (tool.name !== 'add_to_cart' || !isRecord(properties)) return tool;
       const { replace_cart: _notOffered, ...shown } = properties;
-      return { ...tool, parameters: { ...tool.parameters, properties: shown } };
+      const mode = isRecord(shown.mode) ? shown.mode : { type: 'string', enum: ['add', 'set', 'remove'] };
+      const required = Array.isArray(tool.parameters.required) ? tool.parameters.required : [];
+      return {
+        ...tool,
+        parameters: {
+          ...tool.parameters,
+          properties: { ...shown, mode: { ...mode, description: MODE_FOR_MODEL } },
+          required: [...required.filter((name) => name !== 'mode'), 'mode'],
+        },
+      };
     });
 }
 
