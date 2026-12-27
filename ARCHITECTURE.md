@@ -354,7 +354,25 @@ Run everything with `npm run check`: Biome lint and format check, TypeScript for
 
 The full list is under "Limits of what exists" in [README.md](README.md). How AI was used is described there as well.
 
-## 15. Where to look
+## 15. Trade-offs
+
+Each of these was a choice with a cost. The reasons in full are in [docs/DECISIONS.md](docs/DECISIONS.md).
+
+| Choice | What it gives | What it costs |
+|---|---|---|
+| One Node service for REST, `/mcp`, the chat, the streams and the web app | One thing to deploy, and one place where every rule lives | The parts cannot be scaled or restarted apart; a restart interrupts all of them |
+| Rules in the commerce services, not in the prompt | The same answer for the chat app and for any outside client, whatever the model says | The model sometimes proposes what the server then refuses, which costs a tool call and a sentence of explanation |
+| The model has six tools; placing and cancelling happen only on a person's press | No wording, and no text in a tool result, can make the model place or cancel an order | The chat cannot do either for the person: asked to cancel, it can only point to the button |
+| A confirmation tied to the user, the cart version, the content and the total, usable once | An order is exactly what was reviewed, and a replay or a race makes no second order | Any change to the cart or the profile makes the review stale, and the person reviews again |
+| A hand-written agent loop, no agent framework | Few dependencies, and every step of a turn can be read in one file | Retries, pacing, streaming and the tool trace are code this project owns and tests |
+| Stateless MCP over HTTP with one bearer token per user, no OAuth | Any client that can send a header connects, and any instance can answer any request | A client that insists on OAuth cannot connect, and the token is a long-lived secret the client must keep |
+| PGlite for development and tests, Postgres on the host | No database server to install; the tests start from nothing | Two engines: CI runs the suite a second time against PostgreSQL |
+| Order status follows a schedule stored when the order is placed | No background worker; a restart loses nothing | No restaurant or rider is behind it, and the stream sends the status it finds when it wakes, so a stage shorter than its wait can pass unseen |
+| The conversation is kept in the browser | The server stores no chat text | It is gone when the tab closes and does not follow the person to another device |
+| How to change a quantity is a description given to the model, not a rule in code | A small change, made and tried on the day it was found | The model can still choose the wrong mode; the server keeps the total and the limits right either way |
+| Free hosting and a free model tier | Costs nothing | A sleeping instance unless it is kept awake, limits in memory that reset on restart, and a daily request limit on the assistant |
+
+## 16. Where to look
 
 | Question | File |
 |---|---|

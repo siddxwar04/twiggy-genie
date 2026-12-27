@@ -6,16 +6,16 @@ A food-ordering backend with a remote MCP server, and a chat web app whose assis
 
 ## Contents
 
-- [What the brief asks for, and where it is](#what-the-brief-asks-for-and-where-it-is)
-- [Live server](#live-server): the address, and how to get a test token
+- [What the brief asks for, and where it is](#what-the-brief-asks-for-and-where-it-is): the status of every feature
+- [Live server](#live-server): the address, how to get a test token, and [test logins](#test-logins)
 - [What exists today](#what-exists-today)
 - [How the parts fit](#how-the-parts-fit) · [The eight tools](#the-eight-tools) · [The rules the server enforces](#the-rules-the-server-enforces)
 - [The chat assistant](#the-chat-assistant) · [The web app](#the-web-app)
-- [Run it locally](#run-it-locally) · [Checks](#checks)
+- [Run it locally](#run-it-locally): setup and `.env.example` · [Checks](#checks)
 - [Evaluation](#evaluation): two runs, with the failures
 - [What was checked, and what was not](#what-was-checked-and-what-was-not)
 - [Layout](#layout) · [Limits of what exists](#limits-of-what-exists)
-- [How AI was used](#how-ai-was-used) · [Licence](#licence)
+- [How AI was used](#how-ai-was-used): what the assistant did, what I did, where it was wrong · [Licence](#licence)
 
 ## What the brief asks for, and where it is
 
@@ -58,6 +58,13 @@ curl -s -X POST https://twiggy-genie-5m8v.onrender.com/mcp \
 The MCP endpoint is `https://twiggy-genie-5m8v.onrender.com/mcp`; send the token as `Authorization: Bearer TOKEN`. [docs/MCP_GUIDE.md](docs/MCP_GUIDE.md) shows a whole order from Python, the Python MCP SDK, and the configuration for an MCP client. The web app is at the same address in a browser.
 
 It is hosted on a free Render instance in Singapore with a Neon Postgres database in the same region. A free instance sleeps after 15 minutes without a request, and a request to a sleeping instance is slow or is answered with an error while it starts. Two things work against that. While it is running, the service asks for its own `/healthz` at its public address every ten minutes, at every hour (`src/keep-awake.ts`), so a running instance does not fall asleep. A scheduled workflow (`.github/workflows/keep-awake.yml`) asks from outside as well, for a sleep that happens all the same. Until 27 December both stayed quiet from 02:30 to 05:30 IST to save instance hours; on the night of 26 December the instance then stayed asleep for twelve hours, because the workflow ran twice in that time and both runs got only errors. The pause was removed. The cost: the free plan gives 750 instance hours a month, and a service that never sleeps uses 744 of them in a 31-day month.
+
+### Test logins
+
+No account is prepared in advance, and none is needed:
+
+- **Web app**: press "Try it as a guest" on the first screen. One press makes an ordinary account (Bengaluru, no diet set) that lasts until the tab is closed. "Create an account" takes any email address and a password, with a diet, allergens and a budget.
+- **API and MCP**: `POST /api/eval/token` with `{diet, allergens, city, budget}`, as above. Every call makes a new user with that profile and returns its token.
 
 ## What exists today
 
@@ -413,7 +420,7 @@ docs/        design decisions (DECISIONS.md), and how to connect an MCP client (
 .github/     CI (lint, type checks, tests on embedded Postgres and on PostgreSQL), and a scheduled request that wakes the service
 ```
 
-[ARCHITECTURE.md](ARCHITECTURE.md) describes the components, the data model, the confirmation flow and the agent loop, and says for each rule where it lives. Design decisions and their reasons are in [docs/DECISIONS.md](docs/DECISIONS.md).
+[ARCHITECTURE.md](ARCHITECTURE.md) describes the components (with diagrams), the data model, the confirmation flow, the agent loop and the trade-offs, and says for each rule where it lives. Design decisions and their reasons are in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ## Limits of what exists
 
