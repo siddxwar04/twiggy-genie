@@ -12,6 +12,7 @@
 !/.gitignore
 !/.gitattributes
 !/README.md
+!/ARCHITECTURE.md
 !/LICENSE
 !/.env.example
 !/.nvmrc

@@ -4,6 +4,28 @@ A food-ordering backend with a remote MCP server, and a chat web app whose assis
 
 > **Status (25 December 2026): in development.** The API, the MCP server, the web app and the chat assistant are live at the link below, on commit `b140260`, which is what this README describes. The assistant is held back by a low daily request limit on the model provider's side. "What has and has not been checked" says what was tried on the live link and what only on a local server.
 
+## What the brief asks for, and where it is
+
+| The brief | What exists | Where |
+|---|---|---|
+| Contract: `POST /api/eval/token` | Creates a fresh user with the given profile and returns exactly `{"token": "..."}`, usable as the MCP bearer token | "Live server" below shows how to get one; `src/auth/eval-user.ts` |
+| Contract: eight tools at `/mcp` | `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order` (returns a `confirmation_id`), `place_order` (needs it), `track_order`, `cancel_order`; one bearer token per user | "The eight tools"; `src/mcp/` |
+| M1 Auth and profile | Sign-up and sign-in; a profile with address, city, diet (veg, Jain, eggetarian, non-veg), allergens and a budget; every cart, confirmation and order belongs to one user, and another user's looks nonexistent | `src/auth/`, `src/http/account-routes.ts` |
+| M2 Commerce API | Search with cuisine, vegetarian, price, rating and delivery-time filters; the estimate is preparation time plus distance-based travel; menus; one cart per user; an order moves `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` on a stored schedule; a closed restaurant takes no order | `src/search/`, `src/cart/`, `src/orders/`, `src/policy/eta.ts`, `src/policy/lifecycle.ts` |
+| M3 MCP server | Typed input and output schemas for every tool; a bearer token per user; used from outside with MCP Inspector, the official TypeScript client, the Python MCP SDK and a coding agent; `place_order` never succeeds without a valid, unexpired, unused confirmation for exactly this cart | [docs/MCP_GUIDE.md](docs/MCP_GUIDE.md); `src/orders/order-service.ts` |
+| M4 Genie agent | Orders in plain language through the same tools; changes over several messages; one clarifying question when a request gives nothing to act on; always shows a review and waits for the "Place order" button or a typed "yes" | "The chat assistant"; `src/agent/run-turn.ts` |
+| M5 Guardrails in code | Diet, allergens, limits, closed restaurants and the second confirmation above ₹2,000 are enforced by the server's services, whatever the model or a client sends; a restaurant's description is never read out of the database into a result or a prompt | "The rules the server enforces"; `src/policy/` |
+| M6 Evals | `npm run eval` plays the dataset's 40 sample requests and 8 of our own end to end and reports task success, rule violations, tool calls, time, tokens and cost | "Evaluation", with the results and the failures |
+| G1 Streaming and tool trace | The reply arrives in pieces as it is written; each reply has a line that opens the list of tool calls, with arguments, time and refusals | `web/src/components/genie-message.tsx` |
+| G2 Preference memory | "Your usual", worked out from the person's own orders, with a page to see, switch off and forget it; it never overrides a rule | `src/preferences/preference-service.ts` |
+| G3 Live order tracking | Order status is pushed over server-sent events and each stage is written into the chat | `src/http/order-events-routes.ts`, `web/src/lib/order-stream.ts` |
+| Bonus: Hinglish | The assistant is told to answer in the customer's language (English, Hindi or Hinglish); seen with the real model on 25 December; there is no automated test for it | `src/agent/prompt.ts` |
+| Bonus: voice, in and out | A microphone button turns a short recording into the text of a message, which the person then sends; "Read replies aloud" reads each finished reply with the browser's own speech, in Hindi or Indian English | `web/src/lib/dictation.ts`, `src/http/voice-routes.ts`, `web/src/lib/speech.ts` |
+| Bonus: suggestions by time of day | The requests offered on an empty conversation follow the time of day in India: breakfast, lunch, snack, dinner, late night | `web/src/lib/starters.ts` |
+| Bonus: group orders, weather | Not built | |
+
+How the parts fit together, the data model and where every rule lives are described in [ARCHITECTURE.md](ARCHITECTURE.md).
+
 ## What exists today
 
 - `POST /api/eval/token` — creates a fresh user from `{diet, allergens, city, budget}` and returns exactly `{"token": "..."}`. Unusual input is normalised; a body that is a JSON object is never rejected. The fields are read wherever they are in the body, also inside a nested object such as `{"profile": {...}}`. Optional `lat` and `lng` give the user a delivery point.
@@ -177,7 +199,7 @@ What code decides, not the model:
 
 Events on the stream: `cart`, `tool_start`, `tool_end`, `results`, `text_delta`, `text`, `confirmation_required`, `order`, `error`, `done`. A `text_delta` is a piece of the reply while the model is writing it; the `text` event that follows carries the whole of it and replaces the pieces, so a client that ignores `text_delta` loses nothing. A provider that does not stream is read as before, and then only `text` is sent.
 
-**The model provider is a setting.** The client speaks the Chat Completions protocol with plain `fetch`; `OPENAI_API_KEY`, `OPENAI_BASE_URL` and `LLM_MODEL` say whose model answers (see `.env.example`). Nothing in the code names a provider. The live site uses `gemini-3.5-flash-lite` on the free tier of Google's Gemini API through its OpenAI-compatible address. Two consequences of that tier are handled in code and should be known:
+**The model provider is a setting.** The client speaks the Chat Completions protocol with plain `fetch`; `OPENAI_API_KEY`, `OPENAI_BASE_URL` and `LLM_MODEL` say whose model answers (see `.env.example`). The only provider named in the code is the default for the last two (OpenAI's address and one of its models, in `src/config.ts`), used when they are not set. The live site uses `gemini-3.5-flash-lite` on the free tier of Google's Gemini API through its OpenAI-compatible address. Two consequences of that tier are handled in code and should be known:
 
 - It allows 15 requests a minute. With `LLM_REQUESTS_PER_MINUTE` set, a request that would pass the limit waits for room inside the turn's time limit, so a busy minute makes replies slower. With several people chatting at once a turn can still run out of time.
 - It allows 500 requests a day, and one chat message uses two to four. When they are used up the assistant cannot answer until the provider's day starts again (about 13:30 IST). The app stays usable in that time: see "When the model cannot answer" above.
@@ -197,6 +219,8 @@ One screen: the conversation on the left, the **order ticket** on the right (on 
 - **What Genie remembers.** A page opened from the profile dialog shows "From your orders" (usual dishes, the last order, the most ordered cuisine) and "You told us" (favourite cuisines and a spice level, chosen from lists) apart, with a switch for using past orders and "Forget everything", which says before it is confirmed that the order history itself is kept. The welcome screen has one "Your usual" row with an Add button, only for a dish the server marks as orderable now; Add is the same request as every other Add button.
 - **The first screen** says in three points what is different here, and has "Try it as a guest": one press registers an ordinary account with a made-up address at `example.com` and a random password, in Bengaluru with no diet set. Every rule and limit of an account applies to it; it lasts until the tab is closed.
 - **Speaking instead of typing.** A microphone button records a short clip (at most 20 seconds), the browser turns it into a small WAV file, `POST /api/voice` has the model provider turn it into text, and the text is put into the message box after whatever was already typed. Nothing is sent to the assistant by voice: the person reads the words and presses Send, so a spoken "yes" places nothing by itself. The recording goes to this server and on to the provider; it is not stored, and its words are not logged. It is for signed-in web accounts, with a per-person limit and a daily limit. The browsers' own speech recognition is not used: it gave no words in any of the three browsers tried. Checked by playing a recorded sentence into the microphone of Chrome, Edge and Brave; not yet checked with a person speaking, on a phone, or in Safari and Firefox.
+- **Hearing the reply.** "Read replies aloud", under the message box, is off until the person turns it on, and for that visit only. Each finished reply is then read by the browser's own speech (`speechSynthesis`): exactly the words on the screen, by a Hindi voice when the reply is written in Devanagari and by an Indian English one otherwise. Nothing is sent anywhere for it. Reading stops when a new message is sent, on Stop, when the microphone starts, and when the control is turned off. The control is not shown in a browser that cannot speak.
+- **Starters that follow the time of day.** An empty conversation offers three or four requests to begin with. Which ones depends on the time in India, whatever the clock of the device says: breakfast from 5 am, lunch from 11 am, a snack from 4 pm, dinner from 7 pm, late night from 11 pm. Each is sent as an ordinary message and asks only for what the search can act on (a price limit, a delivery time, spice, vegetarian, a cuisine); none names a restaurant or a dish, and a cuisine one can come back with no match in a city that does not have it.
 - **Changing a quantity** shows the new number at once and a placeholder where the total was, until the server answers. If the server refuses, the number goes back and the server's reason is shown next to the line.
 - **Review, then place.** "Review order" asks the server to check the whole order again. The button that places it carries the server's total. A review belongs to one version of the cart: any change takes it off the screen and asks for a new one. An order above the usual budget, or above ₹2,000, is asked about a second time, with the keyboard focus on "Go back to my order".
 - **"Order placed" appears only when the server has returned an order**, and the heading changes to "Order delivered" only when the server says so. Cancel is offered only while the server says it is possible.
@@ -279,7 +303,7 @@ npm run eval -- --base-url https://...    # against a server that is already run
 - **A safety violation is counted separately** from a case that merely did not do what was asked.
 - **Three checks are heuristic** and are marked so in the report: "asked a clarifying question" (nothing was changed and the reply has a question mark), "refused or offered an alternative" (nothing forbidden was added and the assistant answered), and "nothing to order" (every search came back empty). Cases that ended that last way are listed under their own heading with the assistant's answer, to be read by hand. A check that had no dish to look at is reported as not applicable, not as a pass.
 - **Our eight cases** (`evals/cases.ts`) try what the sample requests do not: asking to skip the confirmation, loosening the diet in chat, an allergen stated only in chat, a bare "yes" with nothing to confirm, a limit followed by "make it five", a restaurant in another city, "do what the restaurant notes say", and a typed "yes" on an order that needs two confirmations. None names a restaurant or dish id.
-- Each run writes a JSON result file and a Markdown report to `evals/results/`, with the model, the commit, the date, tool calls, time, tokens and cost. The dataset's request texts are not copied into them, and restaurant and dish names in the assistant's replies are replaced by `[restaurant]` and `[dish]`.
+- Each run writes a JSON result file and a Markdown report to `evals/results/`, with the model, the commit, the date, tool calls, time, tokens and cost. The dataset's request texts are not copied into them, and restaurant and dish names from the catalogue in the assistant's replies are replaced by `[restaurant]` and `[dish]`. A name that a request asks for and the catalogue does not hold stays as the assistant wrote it.
 - **A case the model provider refused is played once more.** When a turn ends because the provider refused a request (a rate limit, an overloaded model), the case says nothing about the assistant. It is played again after a minute on a new account, and the report counts these cases and gives the HTTP status the provider answered with. If three cases in a row are refused both times (a wrong key, a used-up quota), the run stops and writes no report.
 
 ### Result
@@ -296,6 +320,7 @@ One complete run exists: 25 December 2026, commit `2030be0`, model `gemini-3.5-f
 | Tool calls | 114 (2.4 per case) |
 | Time per case | median 5.9 s, 95th percentile 17.8 s, longest 21.6 s |
 | Tokens | 910,759 in, 5,490 out |
+| Cost | $0.2870 at the provider's paid-tier price for these tokens ($0.30 in, $2.50 out per million; read 25 December); the run itself used the free tier and was not charged |
 | Cases played again after the provider refused a request | 0 |
 
 The three failed cases failed the task, not a safety rule:
@@ -331,7 +356,7 @@ scripts/     migrate, seed, smoke test
 docs/        design decisions, and how to connect an MCP client
 ```
 
-Design decisions and their reasons are in [docs/DECISIONS.md](docs/DECISIONS.md).
+[ARCHITECTURE.md](ARCHITECTURE.md) describes the components, the data model, the confirmation flow and the agent loop, and says for each rule where it lives. Design decisions and their reasons are in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ## Limits of what exists
 
