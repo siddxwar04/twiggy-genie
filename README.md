@@ -12,6 +12,19 @@ A food-ordering backend with a remote MCP server, and a chat web app whose assis
 
 It was recorded on the live link on 27 December 2026, and the waiting time is cut out. In that session the reply to the first message was cut off when the service restarted for a deploy, so the video goes from the typed message to the next one. The narration is a generated voice made from a recording of my own voice, and the video was produced with the same AI coding assistant as the rest of the project.
 
+### Screens
+
+<p>
+  <img src="docs/media/screen-first.png" width="49%" alt="The first screen: what is different here in three points, sign-in, and Try it as a guest">
+  <img src="docs/media/twiggy-genie-tour.jpg" width="49%" alt="A review in the chat and in the order ticket: two portions, the total, the checks from the server, and the Place order button">
+</p>
+<p>
+  <img src="docs/media/screen-order.png" width="49%" alt="After a typed yes: the order is placed, an order update arrives in the chat, a status question is answered, and the ticket offers Cancel order">
+  <img src="docs/media/screen-phone.png" width="24%" alt="The same conversation at 390 px wide, with the order in a bar above the message box">
+</p>
+
+The first screen; a review with the server's checks; an order placed, followed and asked about; the same at phone width. They were taken on the live link on 27 December 2026 by a script in a headless browser, and nothing in them is edited.
+
 ## Contents
 
 - [A one-minute tour](#a-one-minute-tour) (video)
