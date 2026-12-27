@@ -1,4 +1,4 @@
-import { ArrowUp, Mic, ReceiptText, WifiOff } from 'lucide-react';
+import { ArrowUp, Mic, ReceiptText, Volume2, VolumeX, WifiOff } from 'lucide-react';
 import {
   type FormEvent,
   type KeyboardEvent,
@@ -22,6 +22,8 @@ import {
   withSpoken,
 } from '../lib/dictation.ts';
 import { allergenName, DIET_LABEL, rupees } from '../lib/format.ts';
+import { canSpeak, prepareSpeech, speak, stopSpeaking } from '../lib/speech.ts';
+import { startersFor } from '../lib/starters.ts';
 import type { Profile, UsualDish } from '../lib/types.ts';
 import type { ChatApi } from '../state/use-chat.ts';
 import type { OrderApi } from '../state/use-order.ts';
@@ -31,12 +33,6 @@ import { UsualRow } from './memory-panel.tsx';
 // The conversation column: the log of messages, and the box the person types in.
 
 const MAX_CHARS = 1000;
-const STARTERS = [
-  'Something spicy under ₹300',
-  'A light lunch',
-  'Dessert under ₹150',
-  'South Indian for dinner',
-];
 
 function profileSentence(profile: Profile): string {
   const parts = [profile.diet === 'nonveg' ? 'no diet limit' : DIET_LABEL[profile.diet].toLowerCase()];
@@ -92,6 +88,9 @@ export function Conversation({
   const lastId = said.at(-1)?.id;
   const lastQuestionId = said.findLast((message) => message.role === 'user')?.id;
 
+  // The starters suit the time of day in India. Worked out once, when the page opens.
+  const welcome = useMemo(() => startersFor(new Date()), []);
+
   return (
     <>
       <div
@@ -122,8 +121,9 @@ export function Conversation({
                 I search open restaurants in {profile.city ?? 'your city'} and keep to your profile:{' '}
                 {profileSentence(profile)}. Nothing is ordered until you say so.
               </p>
-              <ul className="mt-6 flex flex-wrap gap-2">
-                {STARTERS.map((starter) => (
+              <p className="mt-6 text-meta text-ink-2">{welcome.heading}</p>
+              <ul className="mt-2 flex flex-wrap gap-2">
+                {welcome.starters.map((starter) => (
                   <li key={starter}>
                     <button
                       type="button"
@@ -230,6 +230,39 @@ export function Composer({
     };
   }, []);
 
+  // Reading replies aloud: off until the person turns it on, and for this visit only.
+  const mayReadAloud = canSpeak();
+  const [readAloud, setReadAloud] = useState(false);
+  // A reply is read when it is finished: its whole text, not the pieces it arrived in. One
+  // that stopped early or failed is not read: the notice on screen says what happened.
+  const lastReply = chat.messages.findLast((message) => message.role === 'genie');
+  const finished =
+    lastReply?.role === 'genie' && lastReply.state === 'done' && !lastReply.error && lastReply.text !== ''
+      ? lastReply
+      : null;
+  const finishedId = finished?.id ?? null;
+  const finishedText = finished?.text ?? '';
+  // The reply that has had its turn, read or not: drawing the page again never reads it a
+  // second time, and turning reading on does not start on a reply from before.
+  const settledReply = useRef<string | null>(finishedId);
+  useEffect(() => {
+    if (finishedId === null || finishedId === settledReply.current) return;
+    settledReply.current = finishedId;
+    // Not into an open microphone: the recording would hear Genie instead of the person.
+    if (readAloud && voice !== 'recording') speak(finishedText);
+  }, [finishedId, finishedText, readAloud, voice]);
+  // A new message, however it was sent (typed, a starter, "Try again"), ends the reading.
+  useEffect(() => {
+    if (chat.busy) stopSpeaking();
+  }, [chat.busy]);
+  useEffect(() => stopSpeaking, []);
+
+  function toggleReadAloud() {
+    if (readAloud) stopSpeaking();
+    else prepareSpeech();
+    setReadAloud(!readAloud);
+  }
+
   function stopRecording() {
     clearTimeout(autoStop.current);
     if (recorder.current?.state === 'recording') recorder.current.stop();
@@ -238,6 +271,7 @@ export function Composer({
   async function startRecording() {
     const type = recordingType();
     if (!type || voice !== 'idle' || starting.current || recorder.current) return;
+    stopSpeaking();
     starting.current = true;
     setVoiceProblem(null);
     let stream: MediaStream;
@@ -324,9 +358,14 @@ export function Composer({
     composerRef.current?.focus();
   }
 
+  function stopReply() {
+    stopSpeaking();
+    chat.stop();
+  }
+
   function onSubmit(event: FormEvent) {
     event.preventDefault();
-    if (chat.busy) chat.stop();
+    if (chat.busy) stopReply();
     else send();
   }
 
@@ -337,7 +376,7 @@ export function Composer({
       event.preventDefault();
       send();
     }
-    if (event.key === 'Escape' && chat.busy) chat.stop();
+    if (event.key === 'Escape' && chat.busy) stopReply();
   }
 
   return (
@@ -407,19 +446,37 @@ export function Composer({
             </button>
           )}
         </div>
-        <p
-          id="composer-help"
-          aria-live="polite"
-          className={`mt-1 px-1 text-small ${tooLong || voiceProblem ? 'text-danger' : 'text-ink-3'}`}
-        >
-          {tooLong
-            ? `${text.length} of ${MAX_CHARS} characters. Please shorten your message.`
-            : voice === 'recording'
-              ? 'Listening… press the button again when you have finished. Nothing is sent until you press Send.'
-              : voice === 'working'
-                ? 'Turning your words into text…'
-                : (voiceProblem ?? 'Enter to send · Shift+Enter for a new line')}
-        </p>
+        <div className="mt-1 flex items-center justify-between gap-3 px-1">
+          <p
+            id="composer-help"
+            aria-live="polite"
+            className={`min-w-0 flex-1 text-small ${tooLong || voiceProblem ? 'text-danger' : 'text-ink-3'}`}
+          >
+            {tooLong
+              ? `${text.length} of ${MAX_CHARS} characters. Please shorten your message.`
+              : voice === 'recording'
+                ? 'Listening… press the button again when you have finished. Nothing is sent until you press Send.'
+                : voice === 'working'
+                  ? 'Turning your words into text…'
+                  : (voiceProblem ?? 'Enter to send · Shift+Enter for a new line')}
+          </p>
+          {/* Outside the live region above, so that pressing it is announced once, by the button itself. */}
+          {mayReadAloud && (
+            <button
+              type="button"
+              className={`btn-quiet shrink-0 text-small ${readAloud ? 'font-semibold' : 'text-ink-2'}`}
+              aria-pressed={readAloud}
+              onClick={toggleReadAloud}
+            >
+              {readAloud ? (
+                <Volume2 size={14} aria-hidden="true" />
+              ) : (
+                <VolumeX size={14} aria-hidden="true" />
+              )}
+              Read replies aloud
+            </button>
+          )}
+        </div>
       </div>
     </form>
   );
