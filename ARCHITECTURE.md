@@ -217,7 +217,7 @@ A `confirmation_id` proves that its holder previewed exactly this cart as this u
 3. `buildMessages` (`src/agent/prompt.ts`) builds the system prompt, up to eight earlier turns, and the new message with a `<state>` block in front.
 4. Up to `maxSteps` times: ask the model, emit its text, run the tool calls it asked for through the MCP session, append the results. The turn ends when the model answers without a tool call.
 
-**Tools the model gets** (`MODEL_TOOLS`): `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `track_order`. It has no `place_order` and no `cancel_order`; a call to either name is answered `TOOL_NOT_AVAILABLE` and never reaches the server. `add_to_cart` is shown without `replace_cart` (`toolsForModel`), and the argument is removed under any spelling if the model sends it.
+**Tools the model gets** (`MODEL_TOOLS`): `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `track_order`. It has no `place_order` and no `cancel_order`; a call to either name is answered `TOOL_NOT_AVAILABLE` and never reaches the server. `add_to_cart` is shown without `replace_cart` (`toolsForModel`), and the argument is removed under any spelling if the model sends it. Its `mode` is shown to the model as required, with a description of its own: "set" for the number the order should hold in the end ("make it two"), "add" for a number more. For an outside client `mode` stays optional and adds by default.
 
 **State given to the model**: `profile`, `cart` (restaurant, items with `listed_allergens`, total, constraints), `stated_limit`, `already_asked` and `memory`. Tool results are shown without `profile`, `eta_basis` and `confirmation_id` (`resultForModel`); long lists are cut and the number left out is stated. The model never sees a token, a confirmation id or a restaurant description.
 
@@ -345,7 +345,7 @@ Run everything with `npm run check`: Biome lint and format check, TypeScript for
 
 ## 14. Known limits
 
-- The model's wording and choices vary from run to run. What does not vary is what the server allows. The published evaluation is one run.
+- The model's wording and choices vary from run to run. What does not vary is what the server allows. The published evaluation is two runs, and a case that passed in one failed in the other.
 - Allergen information is the catalogue's list for seven names. It says nothing about how food is prepared, and the wording corrector covers the forms listed above, not every possible claim.
 - The delivery time is an estimate in a straight line at a fixed speed, and order status follows a schedule; there is no restaurant or rider on the other end.
 - The limits in memory reset on restart, and the per-address limits are right only when `TRUST_PROXY_HOPS` matches the host's proxies. `/api/eval/token` and `/mcp` have no rate limit.

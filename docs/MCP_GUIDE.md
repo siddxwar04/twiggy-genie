@@ -1,6 +1,6 @@
 # Connecting to the MCP server
 
-The client walk-throughs on this page were run against the live server on 24 December 2026, with the clients and versions named in each section.
+The client walk-throughs on this page were run against the live server on 24 December 2026, and the one with MCP Inspector on 27 December, with the clients and versions named in each section.
 
 **Added on 25 December 2026 and live since that day (commit `b140260`):** the typed result schemas, `GET /api/restaurants`, the delivery point (`lat`/`lng` on the token request, `location` on the profile), the order event stream, `/api/preferences`, `listed_allergens` on cart lines and the `REPLACE_CART_NOT_APPLIED` warning. They were checked on the live server that day with plain HTTP requests from a script, not again with each client named below; the automated tests named in their sections cover them.
 
@@ -165,6 +165,25 @@ A client that reads the common `mcpServers` configuration connects with a URL an
   }
 }
 ```
+
+## 6. MCP Inspector (`@modelcontextprotocol/inspector` 2.13.0)
+
+The official inspector calls the server without any code. Its command-line mode takes the address, the transport and the header:
+
+```bash
+# The tools and their schemas
+npx @modelcontextprotocol/inspector --cli https://twiggy-genie-5m8v.onrender.com/mcp \
+  --transport http --header "Authorization: Bearer TOKEN" --method tools/list
+
+# One tool call; repeat --tool-arg for each argument
+npx @modelcontextprotocol/inspector --cli https://twiggy-genie-5m8v.onrender.com/mcp \
+  --transport http --header "Authorization: Bearer TOKEN" \
+  --method tools/call --tool-name add_to_cart --tool-arg dish_id=D0001 --tool-arg quantity=2
+```
+
+Run on 27 December 2026 against the live server, with a token for a vegetarian profile with a peanut allergen: `tools/list` returned the eight tools, each with an input schema and an output schema. One order was then made with `tools/call` alone: `search_restaurants` with `max_price=200`, `get_menu` for the first restaurant, `add_to_cart` with `quantity=2` (total 374), `preview_order` (no second confirmation needed), `place_order` without an id (refused, `CONFIRMATION_REQUIRED`), `place_order` with the `confirmation_id` (`PLACED`), `track_order` (`ACCEPTED`) and `cancel_order` (`CANCELLED`).
+
+Without `--cli` the same package opens the inspector's page in a browser; there the transport is "Streamable HTTP" and the token goes into a header named `Authorization`. Only the command-line mode was run here.
 
 ## The order of calls
 

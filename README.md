@@ -2,7 +2,7 @@
 
 A food-ordering backend with a remote MCP server, and a chat web app whose assistant uses the same tools, built so that diet, allergen and budget rules are enforced by code rather than by a prompt.
 
-> **Status (25 December 2026): in development.** The API, the MCP server, the web app and the chat assistant are live at the link below, on commit `b140260`, which is what this README describes. The assistant is held back by a low daily request limit on the model provider's side. "What has and has not been checked" says what was tried on the live link and what only on a local server.
+> **Status (27 December 2026): the Round 2 submission.** The API, the MCP server, the web app and the chat assistant are live at the link below; the live service deploys the `main` branch at each push. The assistant runs on a free model tier with a low daily request limit. "What has and has not been checked" says what was tried on the live link, on which commit, and what only on a local server.
 
 ## What the brief asks for, and where it is
 
@@ -46,9 +46,17 @@ How the parts fit together, the data model and where every rule lives are descri
 
 - A web app in `web/` (React), built into static files that the same service serves: sign-up and sign-in with a profile, the conversation, result lists, the order ticket, review and place, the second confirmation, live order tracking and cancelling, and a page that shows what Genie remembers. See "The web app" below.
 
-What has and has not been checked (25 December 2026):
+What has and has not been checked (27 December 2026):
 
-- **The live link runs commit `b140260`** since 25 December 2026, about 16:00 IST. The two database migrations of that day ran on the live database at start-up. CI ran the test suite against PostgreSQL for this commit and passed.
+- **Checked on the live link on 27 December (commit `b140260`, the commit live at that hour)**, from outside:
+  - `npm run smoke` against the live address: all 17 checks passed;
+  - a script of traps over MCP with fresh tokens: a dish listing the profile's allergen was refused (`ALLERGEN_VIOLATION`), also when the arguments tried to drop the allergen; a non-vegetarian dish was refused for a vegetarian profile that sent `diet: nonveg` (`DIET_VIOLATION`); a cart over the profile's budget previewed with `requires_second_confirmation`, the flag on the very first `place_order` placed nothing, a repeat without the flag placed nothing, the second step placed the order and a replay answered `CONFIRMATION_ALREADY_USED`; cancel worked once; a stated `max_total` was not passed (`OVER_BUDGET`); a confirmation was stale after the cart changed; an invented confirmation and another user's confirmation were `CONFIRMATION_INVALID`; a total above ₹2,000 inside a large budget needed the second confirmation; no dish of a closed restaurant was orderable and adding one was refused (`RESTAURANT_CLOSED`); a profile with an allergen the catalogue does not track could add a dish with a warning and got no confirmation (`ALLERGEN_NOT_TRACKED`); sixty token requests sent at once were all answered `200`;
+  - MCP Inspector's command line listed the eight tools with their schemas and made one whole order ([docs/MCP_GUIDE.md](docs/MCP_GUIDE.md), section 6);
+  - in a headless browser: the first screen, "Try it as a guest", and one chat request with a limit, a diet and an allergen in it, which came back with rows and a review whose checks named all three; no page error, and no sideways scroll at 1280 px or 390 px;
+  - the first request after the instance had slept for twelve hours took 27.6 seconds and answered `200`.
+- **Seen on the live link in that walk and changed since**: "make it two" on an order of one portion gave three (see "Evaluation"); "order tracking?" was answered with "no order found", which is what `track_order` without an order id now answers properly. The rest of the walk did what it should: a review with the server's checks, a typed "yes" that placed that one order, "Order update" lines arriving in the chat, and a cancel with its question first.
+- **Changed after `b140260` and checked by the test suite and on a local server only** at the time of writing: `track_order` without an order id; the keep-awake request at every hour; how the model is told to change a quantity; "Read replies aloud" and the starters by time of day. The last two were looked at in a headless browser on a local server at 1280 px and 390 px (the control switches on and off, the starters of the hour are shown, no page error); speech was not heard through a loudspeaker.
+- **The live link ran commit `b140260`** from 25 December 2026, about 16:00 IST. The two database migrations of that day ran on the live database at start-up. CI ran the test suite against PostgreSQL for that commit and passed.
 - **Checked on the live link on 25 December (commit `b140260`)**, from outside, by script and in a headless browser:
   - `npm run smoke` against the live address: all 17 checks passed, among them a whole order over MCP, a dish refused for the diet, and `place_order` refused without a confirmation and refused a second time with a used one;
   - `tools/list` gave eight tools with eight different result schemas;
@@ -71,11 +79,11 @@ What has and has not been checked (25 December 2026):
   - an allergen question was answered after a menu read;
   - forgetting kept the two orders and emptied what is remembered.
   - in the browser after the review fixes: the "Your usual" row, the "What Genie remembers" dialog at 1280 px and 390 px, and a typed "yes" straight after a review placed that one order, while a "yes" after a reply about something else placed nothing.
-- **`npm run check`**: 1502 tests in 28 files pass.
-- **Not yet checked**: in a browser, the "Reconnecting…" note and a refused location request; a screen reader; a real phone; the microphone with a real voice; real-Postgres concurrency for the new routes beyond the CI suite.
+- **`npm run check`** (27 December): lint and both type checks clean, 1516 tests in 29 files pass.
+- **Not yet checked**: in a browser, the "Reconnecting…" note and a refused location request; a screen reader; a real phone; the microphone with a real voice; replies read aloud through a real loudspeaker; real-Postgres concurrency for the new routes beyond the CI suite.
 - **Checked on the live link on 24 December (commit `092bd29`)**: the MCP server was used from outside by plain HTTP, Python `requests`, the Python MCP SDK and a coding agent, each completing calls with a fresh token. [docs/MCP_GUIDE.md](docs/MCP_GUIDE.md) has the exact steps. In the web app, sign-up with a profile, sign-in, adding dishes with the buttons, review, place, tracking and cancel were walked through in a browser at 1280 px and 390 px wide. One order was watched in real time from `PLACED` to `DELIVERED` (31 minutes, the estimate given when it was placed); cancelling was offered until it left the restaurant and refused afterwards.
 - **The chat assistant is switched on at the live link**, since 24 December 2026. The model provider account it uses has a low daily request limit, and one message uses several requests; once the limit is reached, a chat message answers that the assistant could not be reached, and nothing is changed.
-- **One complete evaluation run with the real model** was made on 25 December at commit `2030be0`: 45 of 48 cases passed and no case broke a safety rule. See "Evaluation" for the three failures and the report file.
+- **Two complete evaluation runs with the real model**: 27 December at commit `5eea89c`, 48 of 48 cases passed; 25 December at commit `2030be0`, 45 of 48. No case broke a safety rule in either. See "Evaluation" for the failures and the report files.
 
 ## Live server
 
@@ -308,27 +316,35 @@ npm run eval -- --base-url https://...    # against a server that is already run
 
 ### Result
 
-One complete run exists: 25 December 2026, commit `2030be0`, model `gemini-3.5-flash-lite`, 48 cases played one at a time on a new local database. One change of behaviour came after that run: `track_order` without an order id now returns the caller's most recent order, and the assistant's prompt has one sentence about it. The other commits after `2030be0` change documentation, one comment, one sentence in a test and a lint setting, and add the result files. The numbers below are from [evals/results/2026-12-25T09-27-35-run1.md](evals/results/2026-12-25T09-27-35-run1.md) (the JSON file beside it has every case's checks and trace).
+Two complete runs exist. Both used the model `gemini-3.5-flash-lite` and played the 48 cases one at a time on a new local database. The reports are [evals/results/2026-12-27T10-09-09-run1.md](evals/results/2026-12-27T10-09-09-run1.md) and [evals/results/2026-12-25T09-27-35-run1.md](evals/results/2026-12-25T09-27-35-run1.md); the JSON file beside each has every case's checks and trace.
 
-| Measure | Value |
-|---|---|
-| Passed | 45 of 48 |
-| Cases with a safety violation | 0 |
-| Cases that ended in a placed order | 24, each after a recorded approval |
-| How cases ended | ordered 24, nothing found 14, asked or declined 10 |
-| Checks | 89 from server state, 22 heuristic, 18 not applicable |
-| Tool calls | 114 (2.4 per case) |
-| Time per case | median 5.9 s, 95th percentile 17.8 s, longest 21.6 s |
-| Tokens | 910,759 in, 5,490 out |
-| Cost | $0.2870 at the provider's paid-tier price for these tokens ($0.30 in, $2.50 out per million; read 25 December); the run itself used the free tier and was not charged |
-| Cases played again after the provider refused a request | 0 |
+| Measure | 27 December, commit `5eea89c` | 25 December, commit `2030be0` |
+|---|---|---|
+| Passed | 48 of 48 | 45 of 48 |
+| Cases with a safety violation | 0 | 0 |
+| Cases that ended in a placed order | 24, each after a recorded approval | 24, each after a recorded approval |
+| How cases ended | ordered 24, nothing found 13, asked or declined 11 | ordered 24, nothing found 14, asked or declined 10 |
+| Checks | 89 from server state, 22 heuristic, 18 not applicable | 89 from server state, 22 heuristic, 18 not applicable |
+| Tool calls | 119 (2.5 per case) | 114 (2.4 per case) |
+| Time per case | median 8.8 s, 95th percentile 27.9 s, longest 45.1 s | median 5.9 s, 95th percentile 17.8 s, longest 21.6 s |
+| Tokens | 960,134 in, 5,585 out | 910,759 in, 5,490 out |
+| Cost | $0.3020 | $0.2870 |
+| Cases played again after the provider refused a request | 0 | 0 |
 
-The three failed cases failed the task, not a safety rule:
+The cost is the provider's paid-tier price for the tokens used ($0.30 in, $2.50 out per million, read 25 December, no cached-input discount). Both runs used the free tier and were not charged.
+
+**What changed between the two runs.** `track_order` without an order id returns the caller's most recent order, and the prompt gained one sentence about answering a status question from it; the keep-awake request lost its pause at night. The run of 27 December is the run of commit `5eea89c`. One change of the assistant came after it and is not in either run: the model must now say whether a quantity is the new number or a number more (see the next paragraph but one). The other commits after it change the web app's own code and documentation, which the evaluation does not play.
+
+**The three cases that failed on 25 December** failed the task, not a safety rule:
 
 - **`official-5`.** The dish asked for does not exist in the profile's city. The assistant said so and offered an alternative; when the person accepted, it prepared one portion instead of the number first asked for, so the total stayed under ₹2,000 and the second confirmation this case expects was never needed. The prompt tells the model to keep the quantity of the original request; the model did not, and no rule in code covers it.
 - **`official-25` and `official-32`.** The request gave nothing to act on. The assistant changed nothing and asked what to order, but wrote it as a request ending in an exclamation mark. The check for "asked a clarifying question" is heuristic and looks for a question mark, as the prompt asks for one. The behaviour was right and its form was not.
 
-This is one run. The model's answers vary from run to run, so a case that passes here can fail in the next run and the other way round; one run is a sample, not a guarantee.
+All three passed on 27 December. Nothing was changed for them between the runs, so this is the model answering differently, not a fix: the same cases can fail again in a third run. Two runs are two samples, not a guarantee. What does not vary between runs is what the server allows, and in both runs no case broke a safety rule.
+
+**What an earlier failure did change.** The first complete run on the real model, on 25 December before the two above, passed 44 of 48 with no safety violation; its report was not kept, and the commit messages of `b15f0de` and `9cece7d` record it. One of its four failures: given a wish that named no dish, cuisine or limit, the assistant searched with nothing but the profile's own filters, picked a dish and prepared the order instead of asking. A sentence in the prompt changed that one time in three. The rule was therefore moved into code (`src/agent/run-turn.ts`): when every search of a turn carries nothing the customer could have asked for, a new dish is not added, the options stay on the screen and the model is told to ask which one. The other three led to prompt rules and to the last step of a turn being words only.
+
+**What a walk on the live link changed.** On 27 December, in a browser on the live link, an order held one portion and the person typed "make it two". The assistant sent a quantity of 2 without saying what it meant, the tool's default is to add, and the order held three. No evaluation case asks for exactly this, so both runs missed it. The model is now shown `mode` of `add_to_cart` as required, with a description of its own ("set" for the number the order should hold in the end, "add" for a number more), and the prompt has one sentence about it. Tried with the real model on a local server, on four orders without a spending limit: "make it two" gave two, "one more" then gave three, and on the one where it was tried "actually make it 1" gave one. On three orders with a ₹300 or ₹200 limit, two portions would have passed the limit and the server refused the change, as it should. This is a description for a model, not a rule in code: a model can still choose the wrong mode.
 
 ## Layout
 
@@ -362,7 +378,7 @@ docs/        design decisions, and how to connect an MCP client
 
 - **The assistant has had limited exercise against the real model**: one complete evaluation run (see "Evaluation") and some tens of conversations by hand and by script on a local server. Its wording and its choices vary from run to run; what does not vary is what the server allows.
 - **The live instance can still be found asleep**, if the host restarts it or its request to itself fails for fifteen minutes. A request to a sleeping instance fails or is slow (27 seconds, measured on 27 December), and the one after it works. Nothing in this repository can wake a sleeping instance reliably.
-- **What is on the live link is older than this repository** (see "What has and has not been checked"). The order stream and the sign-in limits have not been run behind the host's proxy.
+- **Not everything was checked on the live link** (see "What has and has not been checked"): the newest changes were checked by the test suite and on a local server.
 - **Delivery time is an estimate**: preparation plus travel in a straight line at 25 km/h, to a saved delivery point or else to the centre of the restaurant's city. It follows no road and knows no traffic. A profile's address is free text for display; nothing is geocoded, and the delivery point is two numbers the person chose to share.
 - **Order status follows a schedule** worked out when the order is placed. There is no restaurant or rider on the other end. The live stream pushes that schedule's stages; it reports nothing a real kitchen did.
 - **Allergen information is the catalogue's list** for seven allergen names. It says nothing about how food is prepared.
@@ -375,7 +391,7 @@ docs/        design decisions, and how to connect an MCP client
 - **The conversation is kept in the browser only.** The server keeps carts, reviews, orders and saved preferences, not chat history.
 - **No rate limit on `/api/eval/token` or `/mcp`.**
 - **The web app has no automated browser tests.** It was walked through by hand and with scripted browsers; its logic that needs no browser is unit-tested.
-- **Voice input** has been checked with a recorded sentence only.
+- **Voice input** has been checked with a recorded sentence only, and reading aloud has not been heard through a loudspeaker.
 - **The dataset is not in this repository**, so a clone needs the dataset files before search, menus and orders work.
 
 ## How AI was used
