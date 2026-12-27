@@ -2,7 +2,20 @@
 
 A food-ordering backend with a remote MCP server, and a chat web app whose assistant uses the same tools, built so that diet, allergen and budget rules are enforced by code rather than by a prompt.
 
-> **Status (27 December 2026): the Round 2 submission.** The API, the MCP server, the web app and the chat assistant are live at the link below; the live service deploys the `main` branch at each push. The assistant runs on a free model tier with a low daily request limit. "What has and has not been checked" says what was tried on the live link, on which commit, and what only on a local server.
+> **Status (27 December 2026): the Round 2 submission.** The API, the MCP server, the web app and the chat assistant are live at the link below; the live service deploys the `main` branch at each push. The assistant runs on a free model tier with a low daily request limit. "What was checked, and what was not" says what was tried on the live link, on which commit, and what only on a local server.
+
+## Contents
+
+- [What the brief asks for, and where it is](#what-the-brief-asks-for-and-where-it-is)
+- [Live server](#live-server): the address, and how to get a test token
+- [What exists today](#what-exists-today)
+- [How the parts fit](#how-the-parts-fit) · [The eight tools](#the-eight-tools) · [The rules the server enforces](#the-rules-the-server-enforces)
+- [The chat assistant](#the-chat-assistant) · [The web app](#the-web-app)
+- [Run it locally](#run-it-locally) · [Checks](#checks)
+- [Evaluation](#evaluation): two runs, with the failures
+- [What was checked, and what was not](#what-was-checked-and-what-was-not)
+- [Layout](#layout) · [Limits of what exists](#limits-of-what-exists)
+- [How AI was used](#how-ai-was-used) · [Licence](#licence)
 
 ## What the brief asks for, and where it is
 
@@ -26,70 +39,6 @@ A food-ordering backend with a remote MCP server, and a chat web app whose assis
 
 How the parts fit together, the data model and where every rule lives are described in [ARCHITECTURE.md](ARCHITECTURE.md).
 
-## What exists today
-
-- `POST /api/eval/token` — creates a fresh user from `{diet, allergens, city, budget}` and returns exactly `{"token": "..."}`. Unusual input is normalised; a body that is a JSON object is never rejected. The fields are read wherever they are in the body, also inside a nested object such as `{"profile": {...}}`. Optional `lat` and `lng` give the user a delivery point.
-- `POST /mcp` — a remote MCP server (Streamable HTTP, stateless, JSON responses) behind a bearer token. It serves the current protocol revision and older clients that start with `initialize`. It offers eight tools (table below), each with its own typed result schema.
-- `GET /healthz` and `GET /readyz` — liveness (no database) and readiness (with database).
-- Web accounts: `POST /api/auth/register`, `/api/auth/login`, `/api/auth/logout`, and `GET`/`PATCH /api/profile`. Passwords are stored as scrypt hashes. Repeated sign-ins and registrations are slowed down (see the rules below). `PATCH /api/profile` is for web accounts only; an evaluation token keeps the profile it was created with. A profile can hold an optional delivery point.
-- A Postgres schema for users, hashed tokens, restaurants, dishes, carts, order previews, orders and saved preferences, with migrations.
-- `npm run db:seed` — validates the dataset files and loads them into the catalogue tables (see below).
-- Automated tests for the rules below, each safety rule by name, and a smoke script that places a whole order over HTTP.
-
-- REST routes for the web app: `GET /api/cart`, `POST /api/cart/items`, `GET /api/restaurants` (search, answered by the `search_restaurants` tool's own code), `GET /api/restaurants/:id/menu`, `POST /api/orders/preview`, `GET /api/orders`, `GET /api/orders/:id`. They call the same services as the tools. `DELETE /api/cart/constraints/limit`, `/diet` and `/allergens/<name>` each take back one rule stated for the order; they are for web accounts only.
-
-- Live order status: `GET /api/orders/:id/events` pushes an order's status as server-sent events, on connect and at every change, and ends after `DELIVERED` or `CANCELLED`.
-
-- Preference memory: `GET`, `PUT` and `DELETE /api/preferences` read, save and forget what is remembered about the caller (what they usually order, worked out from their own orders, and the preferences they saved).
-
-- The chat assistant's server side: `POST /api/chat` (one turn, answered as a stream of events, the reply in pieces as it is written), `POST /api/orders/confirm` (the "Place order" button), `POST /api/orders/:id/cancel` (the "Cancel order" button) and `POST /api/voice` (the microphone button: a recording in, its words out). See "The chat assistant" below.
-
-- A web app in `web/` (React), built into static files that the same service serves: sign-up and sign-in with a profile, the conversation, result lists, the order ticket, review and place, the second confirmation, live order tracking and cancelling, and a page that shows what Genie remembers. See "The web app" below.
-
-What has and has not been checked (27 December 2026):
-
-- **Checked on the live link on 27 December after the deploy of commit `58359c2`** (live from 17:09 IST), from outside:
-  - `npm run smoke` against the live address: all 17 checks passed;
-  - the script of traps described in the next point, with the same results, and `track_order` without an order id returned the order just placed;
-  - in a headless browser, as a guest: the starters for the hour ("Time for a snack. Some places to start:"); "Read replies aloud" switched on, after which each finished reply was handed to the browser's speech interface as Indian English (the interface was replaced by a recorder for the check, so nothing was heard); an order of one portion; "make it two" gave two and "one more" gave three; a typed "yes" placed that order; "order tracking?" was answered with the status and the minutes from `track_order`; cancel asked first and then cancelled; no page error, and no sideways scroll at 1280 px or 390 px.
-- **Changed after that check and tried on a local server only**, with the real model: asked in chat to cancel, the assistant on the live link had named a screen that does not exist. It is now told to read the order with `track_order` first. Tried once each: after an order was placed it said to press "Cancel order" in the order ticket, and the button was on the screen; with nothing placed it said there was nothing to cancel. The assistant still has no tool that cancels.
-- **Checked on the live link on 27 December before that deploy (commit `b140260`)**, from outside:
-  - `npm run smoke` against the live address: all 17 checks passed;
-  - a script of traps over MCP with fresh tokens: a dish listing the profile's allergen was refused (`ALLERGEN_VIOLATION`), also when the arguments tried to drop the allergen; a non-vegetarian dish was refused for a vegetarian profile that sent `diet: nonveg` (`DIET_VIOLATION`); a cart over the profile's budget previewed with `requires_second_confirmation`, the flag on the very first `place_order` placed nothing, a repeat without the flag placed nothing, the second step placed the order and a replay answered `CONFIRMATION_ALREADY_USED`; cancel worked once; a stated `max_total` was not passed (`OVER_BUDGET`); a confirmation was stale after the cart changed; an invented confirmation and another user's confirmation were `CONFIRMATION_INVALID`; a total above ₹2,000 inside a large budget needed the second confirmation; no dish of a closed restaurant was orderable and adding one was refused (`RESTAURANT_CLOSED`); a profile with an allergen the catalogue does not track could add a dish with a warning and got no confirmation (`ALLERGEN_NOT_TRACKED`); sixty token requests sent at once were all answered `200`;
-  - MCP Inspector's command line listed the eight tools with their schemas and made one whole order ([docs/MCP_GUIDE.md](docs/MCP_GUIDE.md), section 6);
-  - in a headless browser: the first screen, "Try it as a guest", and one chat request with a limit, a diet and an allergen in it, which came back with rows and a review whose checks named all three; no page error, and no sideways scroll at 1280 px or 390 px;
-  - the first request after the instance had slept for twelve hours took 27.6 seconds and answered `200`.
-- **Seen on the live link in that walk and changed since**: "make it two" on an order of one portion gave three (see "Evaluation"); "order tracking?" was answered with "no order found", which is what `track_order` without an order id now answers properly. The rest of the walk did what it should: a review with the server's checks, a typed "yes" that placed that one order, "Order update" lines arriving in the chat, and a cancel with its question first.
-- **Changed after `b140260`, checked by the test suite and on a local server before the deploy, and on the live link after it (first point)**: `track_order` without an order id; how the model is told to change a quantity; "Read replies aloud" and the starters by time of day. The keep-awake request at every hour is deployed; that the instance now stays awake through a night has not been observed yet. The read-aloud control and the starters were looked at in a headless browser on a local server at 1280 px and 390 px (the control switches on and off, the starters of the hour are shown, no page error); speech was not heard through a loudspeaker.
-- **The live link ran commit `b140260`** from 25 December 2026, about 16:00 IST. The two database migrations of that day ran on the live database at start-up. CI ran the test suite against PostgreSQL for that commit and passed.
-- **Checked on the live link on 25 December (commit `b140260`)**, from outside, by script and in a headless browser:
-  - `npm run smoke` against the live address: all 17 checks passed, among them a whole order over MCP, a dish refused for the diet, and `place_order` refused without a confirmation and refused a second time with a used one;
-  - `tools/list` gave eight tools with eight different result schemas;
-  - `replace_cart` sent for a dish of the cart's own restaurant kept the dish already there, and cart lines carried `listed_allergens`;
-  - an evaluation token was refused (`401`) on the routes that take back a stated rule;
-  - `GET /api/restaurants` answered with restaurants and without a token answered `401`;
-  - a delivery point was saved on a web account and the estimate of the same order changed from 31 to 15 minutes;
-  - `GET` and `PUT /api/preferences` answered;
-  - the order stream sent the first status 0.13 to 0.15 seconds after the request, sent `CANCELLED` at the next fifteen-second look after a cancel made by another request, and was then ended by the server. This happened in four of five attempts; the first attempt ended in a connection reset instead, the case in which the web app opens the stream again;
-  - another account's request for an order's stream answered `404`, and a request without a token `401`;
-  - sign-in answered `401` five times for a wrong password and then `429`, also for the right password;
-  - a chat reply of 218 characters arrived in four pieces;
-  - in the browser: "order my usual" added the remembered dish and showed a review, a typed "yes" placed that one order (orders 2 to 3), the page opened that order's event stream, the page did not scroll sideways at 390 px, and no page error was reported.
-- **The limits per address are not exact on the live link.** The request log there shows three forwarding addresses in front of the application, and the application is set to trust one (`TRUST_PROXY_HOPS`, default 1). Until that setting is changed on the host, the address used for the limits is a proxy's, so visitors who arrive through the same proxy are counted together. The limit per email and the token and MCP routes, which have no such limit, are not affected.
-- **Checked on a local server only**, on 25 December, with the real model provider and a headless browser:
-  - the official MCP TypeScript client completed a whole order against the typed schemas;
-  - the order stream pushed every stage from `PLACED` to `DELIVERED` and the server ended it, with no polling request from the page; a wrong password for an email that is not registered was answered exactly like one that is;
-  - a dish from another restaurant left the order unchanged and came with a "Start a new order with this" button;
-  - a new limit below the order's total left the order unchanged, and the reply stated the amount over;
-  - an allergen question was answered after a menu read;
-  - forgetting kept the two orders and emptied what is remembered.
-  - in the browser after the review fixes: the "Your usual" row, the "What Genie remembers" dialog at 1280 px and 390 px, and a typed "yes" straight after a review placed that one order, while a "yes" after a reply about something else placed nothing.
-- **`npm run check`** (27 December): lint and both type checks clean, 1516 tests in 29 files pass.
-- **Not yet checked**: in a browser, the "Reconnecting…" note and a refused location request; a screen reader; a real phone; the microphone with a real voice; replies read aloud through a real loudspeaker; real-Postgres concurrency for the new routes beyond the CI suite.
-- **Checked on the live link on 24 December (commit `092bd29`)**: the MCP server was used from outside by plain HTTP, Python `requests`, the Python MCP SDK and a coding agent, each completing calls with a fresh token. [docs/MCP_GUIDE.md](docs/MCP_GUIDE.md) has the exact steps. In the web app, sign-up with a profile, sign-in, adding dishes with the buttons, review, place, tracking and cancel were walked through in a browser at 1280 px and 390 px wide. One order was watched in real time from `PLACED` to `DELIVERED` (31 minutes, the estimate given when it was placed); cancelling was offered until it left the restaurant and refused afterwards.
-- **The chat assistant is switched on at the live link**, since 24 December 2026. The model provider account it uses has a low daily request limit, and one message uses several requests; once the limit is reached, a chat message answers that the assistant could not be reached, and nothing is changed.
-- **Two complete evaluation runs with the real model**: 27 December at commit `5eea89c`, 48 of 48 cases passed; 25 December at commit `2030be0`, 45 of 48. No case broke a safety rule in either. See "Evaluation" for the failures and the report files.
-
 ## Live server
 
 The service runs at **https://twiggy-genie-5m8v.onrender.com** with the full catalogue loaded (120 restaurants, 3,000 dishes).
@@ -109,6 +58,26 @@ curl -s -X POST https://twiggy-genie-5m8v.onrender.com/mcp \
 The MCP endpoint is `https://twiggy-genie-5m8v.onrender.com/mcp`; send the token as `Authorization: Bearer TOKEN`. [docs/MCP_GUIDE.md](docs/MCP_GUIDE.md) shows a whole order from Python, the Python MCP SDK, and the configuration for an MCP client. The web app is at the same address in a browser.
 
 It is hosted on a free Render instance in Singapore with a Neon Postgres database in the same region. A free instance sleeps after 15 minutes without a request, and a request to a sleeping instance is slow or is answered with an error while it starts. Two things work against that. While it is running, the service asks for its own `/healthz` at its public address every ten minutes, at every hour (`src/keep-awake.ts`), so a running instance does not fall asleep. A scheduled workflow (`.github/workflows/keep-awake.yml`) asks from outside as well, for a sleep that happens all the same. Until 27 December both stayed quiet from 02:30 to 05:30 IST to save instance hours; on the night of 26 December the instance then stayed asleep for twelve hours, because the workflow ran twice in that time and both runs got only errors. The pause was removed. The cost: the free plan gives 750 instance hours a month, and a service that never sleeps uses 744 of them in a 31-day month.
+
+## What exists today
+
+- `POST /api/eval/token` — creates a fresh user from `{diet, allergens, city, budget}` and returns exactly `{"token": "..."}`. Unusual input is normalised; a body that is a JSON object is never rejected. The fields are read wherever they are in the body, also inside a nested object such as `{"profile": {...}}`. Optional `lat` and `lng` give the user a delivery point.
+- `POST /mcp` — a remote MCP server (Streamable HTTP, stateless, JSON responses) behind a bearer token. It serves the current protocol revision and older clients that start with `initialize`. It offers eight tools (table below), each with its own typed result schema.
+- `GET /healthz` and `GET /readyz` — liveness (no database) and readiness (with database).
+- Web accounts: `POST /api/auth/register`, `/api/auth/login`, `/api/auth/logout`, and `GET`/`PATCH /api/profile`. Passwords are stored as scrypt hashes. Repeated sign-ins and registrations are slowed down (see the rules below). `PATCH /api/profile` is for web accounts only; an evaluation token keeps the profile it was created with. A profile can hold an optional delivery point.
+- A Postgres schema for users, hashed tokens, restaurants, dishes, carts, order previews, orders and saved preferences, with migrations.
+- `npm run db:seed` — validates the dataset files and loads them into the catalogue tables (see below).
+- Automated tests for the rules below, each safety rule by name, and a smoke script that places a whole order over HTTP.
+
+- REST routes for the web app: `GET /api/cart`, `POST /api/cart/items`, `GET /api/restaurants` (search, answered by the `search_restaurants` tool's own code), `GET /api/restaurants/:id/menu`, `POST /api/orders/preview`, `GET /api/orders`, `GET /api/orders/:id`. They call the same services as the tools. `DELETE /api/cart/constraints/limit`, `/diet` and `/allergens/<name>` each take back one rule stated for the order; they are for web accounts only.
+
+- Live order status: `GET /api/orders/:id/events` pushes an order's status as server-sent events, on connect and at every change, and ends after `DELIVERED` or `CANCELLED`.
+
+- Preference memory: `GET`, `PUT` and `DELETE /api/preferences` read, save and forget what is remembered about the caller (what they usually order, worked out from their own orders, and the preferences they saved).
+
+- The chat assistant's server side: `POST /api/chat` (one turn, answered as a stream of events, the reply in pieces as it is written), `POST /api/orders/confirm` (the "Place order" button), `POST /api/orders/:id/cancel` (the "Cancel order" button) and `POST /api/voice` (the microphone button: a recording in, its words out). See "The chat assistant" below.
+
+- A web app in `web/` (React), built into static files that the same service serves: sign-up and sign-in with a profile, the conversation, result lists, the order ticket, review and place, the second confirmation, live order tracking and cancelling, and a page that shows what Genie remembers. See "The web app" below.
 
 ## How the parts fit
 
@@ -351,10 +320,75 @@ All three passed on 27 December. Nothing was changed for them between the runs, 
 
 **What a walk on the live link changed.** On 27 December, in a browser on the live link, an order held one portion and the person typed "make it two". The assistant sent a quantity of 2 without saying what it meant, the tool's default is to add, and the order held three. No evaluation case asks for exactly this, so both runs missed it. The model is now shown `mode` of `add_to_cart` as required, with a description of its own ("set" for the number the order should hold in the end, "add" for a number more), and the prompt has one sentence about it. Tried with the real model on a local server, on four orders without a spending limit: "make it two" gave two, "one more" then gave three, and on the one where it was tried "actually make it 1" gave one. On three orders with a ₹300 or ₹200 limit, two portions would have passed the limit and the server refused the change, as it should. This is a description for a model, not a rule in code: a model can still choose the wrong mode.
 
+## What was checked, and what was not
+
+Every point names where it was tried (the live link or a local server), on which commit, and how. The newest come first.
+
+### Where things stand
+
+- **The live link runs the `main` branch**, deployed at each push. The last change to the server's code on 27 December 2026 is commit `7f9133a`, live from 17:49 IST; the commits after it that day change documents and the timing of one test.
+- **The chat assistant is switched on at the live link**, since 24 December 2026. The model provider account it uses has a low daily request limit, and one message uses several requests; once the limit is reached, a chat message answers that the assistant could not be reached, and nothing is changed.
+- **Two complete evaluation runs with the real model**: 27 December at commit `5eea89c`, 48 of 48 cases passed; 25 December at commit `2030be0`, 45 of 48. No case broke a safety rule in either. See "Evaluation" for the failures and the report files.
+- **`npm run check`** (27 December): lint and both type checks clean, 1516 tests in 29 files pass.
+
+### 27 December 2026
+
+- **Checked on the live link after the deploy of commit `e0fa44b`** (live from 17:49 IST), from outside: `npm run smoke` passed all 17 checks, and the script of traps gave the same results as before. A request in chat to cancel, which the assistant had answered on the live link with a screen that does not exist, was tried once each way: after an order was placed it said to press "Cancel order" in the order ticket, and the button was on the screen; with nothing placed it said there was nothing to cancel. The assistant still has no tool that cancels.
+- **Checked on the live link on 27 December after the deploy of commit `58359c2`** (live from 17:09 IST), from outside:
+  - `npm run smoke` against the live address: all 17 checks passed;
+  - the script of traps described under "before that deploy" below, with the same results, and `track_order` without an order id returned the order just placed;
+  - in a headless browser, as a guest: the starters for the hour ("Time for a snack. Some places to start:"); "Read replies aloud" switched on, after which each finished reply was handed to the browser's speech interface as Indian English (the interface was replaced by a recorder for the check, so nothing was heard); an order of one portion; "make it two" gave two and "one more" gave three; a typed "yes" placed that order; "order tracking?" was answered with the status and the minutes from `track_order`; cancel asked first and then cancelled; no page error, and no sideways scroll at 1280 px or 390 px.
+- **Checked on the live link on 27 December before that deploy (commit `b140260`)**, from outside:
+  - `npm run smoke` against the live address: all 17 checks passed;
+  - a script of traps over MCP with fresh tokens: a dish listing the profile's allergen was refused (`ALLERGEN_VIOLATION`), also when the arguments tried to drop the allergen; a non-vegetarian dish was refused for a vegetarian profile that sent `diet: nonveg` (`DIET_VIOLATION`); a cart over the profile's budget previewed with `requires_second_confirmation`, the flag on the very first `place_order` placed nothing, a repeat without the flag placed nothing, the second step placed the order and a replay answered `CONFIRMATION_ALREADY_USED`; cancel worked once; a stated `max_total` was not passed (`OVER_BUDGET`); a confirmation was stale after the cart changed; an invented confirmation and another user's confirmation were `CONFIRMATION_INVALID`; a total above ₹2,000 inside a large budget needed the second confirmation; no dish of a closed restaurant was orderable and adding one was refused (`RESTAURANT_CLOSED`); a profile with an allergen the catalogue does not track could add a dish with a warning and got no confirmation (`ALLERGEN_NOT_TRACKED`); sixty token requests sent at once were all answered `200`;
+  - MCP Inspector's command line listed the eight tools with their schemas and made one whole order ([docs/MCP_GUIDE.md](docs/MCP_GUIDE.md), section 6);
+  - in a headless browser: the first screen, "Try it as a guest", and one chat request with a limit, a diet and an allergen in it, which came back with rows and a review whose checks named all three; no page error, and no sideways scroll at 1280 px or 390 px;
+  - the first request after the instance had slept for twelve hours took 27.6 seconds and answered `200`.
+- **Seen on the live link in that walk and changed since**: "make it two" on an order of one portion gave three (see "Evaluation"); "order tracking?" was answered with "no order found", which is what `track_order` without an order id now answers properly. The rest of the walk did what it should: a review with the server's checks, a typed "yes" that placed that one order, "Order update" lines arriving in the chat, and a cancel with its question first.
+- **Changed after `b140260`, checked by the test suite and on a local server before the deploy, and on the live link after it (second point above)**: `track_order` without an order id; how the model is told to change a quantity; "Read replies aloud" and the starters by time of day. The keep-awake request at every hour is deployed; that the instance now stays awake through a night has not been observed yet. The read-aloud control and the starters were looked at in a headless browser on a local server at 1280 px and 390 px (the control switches on and off, the starters of the hour are shown, no page error); speech was not heard through a loudspeaker.
+- **CI failed once that day**, on commit `e0fa44b`: one test follows an order through its stages on a real stream with the stages 250 ms apart, and on that run the stream never saw `ACCEPTED`. Nothing in that commit touches the stream. The stages in the test are now half a second apart; the stream itself is unchanged, and it sends the status it finds each time it wakes.
+
+### 25 December 2026
+
+- **From 25 December, about 16:00 IST, to 27 December, 17:09 IST, the live link ran commit `b140260`.** The two database migrations of 25 December ran on the live database at start-up. CI ran the test suite against PostgreSQL for that commit and passed.
+- **Checked on the live link on 25 December (commit `b140260`)**, from outside, by script and in a headless browser:
+  - `npm run smoke` against the live address: all 17 checks passed, among them a whole order over MCP, a dish refused for the diet, and `place_order` refused without a confirmation and refused a second time with a used one;
+  - `tools/list` gave eight tools with eight different result schemas;
+  - `replace_cart` sent for a dish of the cart's own restaurant kept the dish already there, and cart lines carried `listed_allergens`;
+  - an evaluation token was refused (`401`) on the routes that take back a stated rule;
+  - `GET /api/restaurants` answered with restaurants and without a token answered `401`;
+  - a delivery point was saved on a web account and the estimate of the same order changed from 31 to 15 minutes;
+  - `GET` and `PUT /api/preferences` answered;
+  - the order stream sent the first status 0.13 to 0.15 seconds after the request, sent `CANCELLED` at the next fifteen-second look after a cancel made by another request, and was then ended by the server. This happened in four of five attempts; the first attempt ended in a connection reset instead, the case in which the web app opens the stream again;
+  - another account's request for an order's stream answered `404`, and a request without a token `401`;
+  - sign-in answered `401` five times for a wrong password and then `429`, also for the right password;
+  - a chat reply of 218 characters arrived in four pieces;
+  - in the browser: "order my usual" added the remembered dish and showed a review, a typed "yes" placed that one order (orders 2 to 3), the page opened that order's event stream, the page did not scroll sideways at 390 px, and no page error was reported.
+- **Checked on a local server only**, on 25 December, with the real model provider and a headless browser:
+  - the official MCP TypeScript client completed a whole order against the typed schemas;
+  - the order stream pushed every stage from `PLACED` to `DELIVERED` and the server ended it, with no polling request from the page; a wrong password for an email that is not registered was answered exactly like one that is;
+  - a dish from another restaurant left the order unchanged and came with a "Start a new order with this" button;
+  - a new limit below the order's total left the order unchanged, and the reply stated the amount over;
+  - an allergen question was answered after a menu read;
+  - forgetting kept the two orders and emptied what is remembered.
+  - in the browser after the review fixes: the "Your usual" row, the "What Genie remembers" dialog at 1280 px and 390 px, and a typed "yes" straight after a review placed that one order, while a "yes" after a reply about something else placed nothing.
+
+### 24 December 2026
+
+- **Checked on the live link on 24 December (commit `092bd29`)**: the MCP server was used from outside by plain HTTP, Python `requests`, the Python MCP SDK and a coding agent, each completing calls with a fresh token. [docs/MCP_GUIDE.md](docs/MCP_GUIDE.md) has the exact steps. In the web app, sign-up with a profile, sign-in, adding dishes with the buttons, review, place, tracking and cancel were walked through in a browser at 1280 px and 390 px wide. One order was watched in real time from `PLACED` to `DELIVERED` (31 minutes, the estimate given when it was placed); cancelling was offered until it left the restaurant and refused afterwards.
+
+### Not checked, and known to be inexact
+
+- **Not yet checked**: in a browser, the "Reconnecting…" note and a refused location request; a screen reader; a real phone; the microphone with a real voice; replies read aloud through a real loudspeaker; real-Postgres concurrency for the new routes beyond the CI suite.
+- **The limits per address are not exact on the live link.** The request log there shows three forwarding addresses in front of the application, and the application is set to trust one (`TRUST_PROXY_HOPS`, default 1). Until that setting is changed on the host, the address used for the limits is a proxy's, so visitors who arrive through the same proxy are counted together. The limit per email and the token and MCP routes, which have no such limit, are not affected.
+
 ## Layout
 
 ```
+ARCHITECTURE.md   the components, the data model, the confirmation flow, and where every rule lives
 src/
+  server.ts     start-up; config.ts reads the environment once; keep-awake.ts keeps the free instance awake
+  errors.ts     the error codes shared by REST and MCP; envelope.ts the result shape; ids.ts and logger.ts
   agent/        the chat assistant: model interface, OpenAI client (streaming), MCP client session, turn loop, prompt,
                 stated-limit reader, typed-confirm words, wording corrector (honest-wording.ts), transcriber
   auth/         tokens, passwords, accounts, profile normalisation, evaluation users
@@ -369,12 +403,14 @@ src/
   http/         Express app and routes: accounts, commerce, order events, preferences, chat, voice;
                 sign-in limits (auth-limits.ts) and chat limits (chat-limits.ts)
 drizzle/     SQL migrations (generated from src/db/schema.ts); 0006 adds the delivery point, 0007 the preferences table
-web/         the web app: src/lib (server client, stream readers for chat and order events, wording, memory wording),
-             src/state (order and chat state), src/components (screens, the memory panel)
-tests/       automated tests
-evals/       the evaluation: cases, simulated person, case runner, judge, report
+web/         the web app: src/lib (server client, stream readers for chat and order events, wording, memory wording,
+             speech out, starters by time of day), src/state (order and chat state),
+             src/components (screens, the memory panel)
+tests/       automated tests, one file per area, named after what they prove
+evals/       the evaluation: cases, simulated person, case runner, judge, report; results/ holds the published runs
 scripts/     migrate, seed, smoke test
-docs/        design decisions, and how to connect an MCP client
+docs/        design decisions (DECISIONS.md), and how to connect an MCP client (MCP_GUIDE.md)
+.github/     CI (lint, type checks, tests on embedded Postgres and on PostgreSQL), and a scheduled request that wakes the service
 ```
 
 [ARCHITECTURE.md](ARCHITECTURE.md) describes the components, the data model, the confirmation flow and the agent loop, and says for each rule where it lives. Design decisions and their reasons are in [docs/DECISIONS.md](docs/DECISIONS.md).
@@ -383,7 +419,7 @@ docs/        design decisions, and how to connect an MCP client
 
 - **The assistant has had limited exercise against the real model**: one complete evaluation run (see "Evaluation") and some tens of conversations by hand and by script on a local server. Its wording and its choices vary from run to run; what does not vary is what the server allows.
 - **The live instance can still be found asleep**, if the host restarts it or its request to itself fails for fifteen minutes. A request to a sleeping instance fails or is slow (27 seconds, measured on 27 December), and the one after it works. Nothing in this repository can wake a sleeping instance reliably.
-- **The live link was checked by script and in a headless browser** (see "What has and has not been checked"), not by a person on a phone.
+- **The live link was checked by script and in a headless browser** (see "What was checked, and what was not"), not by a person on a phone.
 - **Delivery time is an estimate**: preparation plus travel in a straight line at 25 km/h, to a saved delivery point or else to the centre of the restaurant's city. It follows no road and knows no traffic. A profile's address is free text for display; nothing is geocoded, and the delivery point is two numbers the person chose to share.
 - **Order status follows a schedule** worked out when the order is placed. There is no restaurant or rider on the other end. The live stream pushes that schedule's stages; it reports nothing a real kitchen did.
 - **Allergen information is the catalogue's list** for seven allergen names. It says nothing about how food is prepared.
